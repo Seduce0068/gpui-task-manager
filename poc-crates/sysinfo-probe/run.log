@@ -1,4 +1,4 @@
-   Compiling sysinfo-probe v0.1.0 (/home/koppe/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-probe)
+   Compiling sysinfo-probe v0.1.0 (/home/user/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-probe)
     Finished `release` profile [optimized] target(s) in 0.62s
      Running `target/release/sysinfo-probe`
 == sysinfo probe: crate version 0.40.3 ==
@@ -10,7 +10,7 @@
 [timing] disks.refresh only: median=898.574µs / networks.refresh only: median=1.174251ms
 
 == system ==
-host=Ok("onoderakeita-systemproductname") os=Ok("Ubuntu") os_version=Ok("26.04") kernel=Ok("7.0.0-43-generic")
+host=Ok("<host>") os=Ok("Ubuntu") os_version=Ok("26.04") kernel=Ok("7.0.0-43-generic")
 uptime=Ok(522800) boot_time_unix=Ok(1794131936) physical_cores=Ok(6) logical_cpus=12
 load_avg 1/5/15 = 8.39/7.99/7.31
 cpu_brand="AMD Ryzen 5 3600 6-Core Processor" cpu_frequency_mhz=3949
@@ -47,11 +47,11 @@ disk="overlay" mount="/var/lib/docker/rootfs/overlayfs/530f50b2009a67ea73b07074c
 == processes ==
 process_count=3549
 top 5 by cpu:
-pid=6977 name="firefox-bin" user=Some("koppe") status=Sleep start_time=1794132006 run_time=522730 cpu=214.01 mem=4018008064 cmdline="/home/koppe/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
-pid=8545 name="Isolated Web Co" user=Some("koppe") status=Run start_time=1794132011 run_time=522725 cpu=76.43 mem=2690158592 cmdline="/home/koppe/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {08180635-df7a-4c53-90f7-94b9bb463c8d} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/koppe/downloads/firefox/omni.ja -appomni /home/koppe/downloads/firefox/browser/omni.ja -appDir /home/koppe/downloads/firefox/browser 13 tab"
-pid=8577 name="Isolated Web Co" user=Some("koppe") status=Sleep start_time=1794132011 run_time=522725 cpu=72.61 mem=2446483456 cmdline="/home/koppe/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {ebcd3eb9-b28e-4bea-8333-3f3e8e4b22b3} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/koppe/downloads/firefox/omni.ja -appomni /home/koppe/downloads/firefox/browser/omni.ja -appDir /home/koppe/downloads/firefox/browser 16 tab"
-pid=7226 name="TaskCon~ller #0" user=Some("koppe") status=Run start_time=1794132006 run_time=522730 cpu=57.32 mem=4019830784 cmdline="/home/koppe/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
-pid=4012693 name="sysinfo-probe" user=Some("koppe") status=Sleep start_time=1794654731 run_time=5 cpu=57.32 mem=35463168 cmdline="target/release/sysinfo-probe"
+pid=6977 name="firefox-bin" user=Some("user") status=Sleep start_time=1794132006 run_time=522730 cpu=214.01 mem=4018008064 cmdline="/home/user/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
+pid=8545 name="Isolated Web Co" user=Some("user") status=Run start_time=1794132011 run_time=522725 cpu=76.43 mem=2690158592 cmdline="/home/user/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {08180635-df7a-4c53-90f7-94b9bb463c8d} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/user/downloads/firefox/omni.ja -appomni /home/user/downloads/firefox/browser/omni.ja -appDir /home/user/downloads/firefox/browser 13 tab"
+pid=8577 name="Isolated Web Co" user=Some("user") status=Sleep start_time=1794132011 run_time=522725 cpu=72.61 mem=2446483456 cmdline="/home/user/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {ebcd3eb9-b28e-4bea-8333-3f3e8e4b22b3} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/user/downloads/firefox/omni.ja -appomni /home/user/downloads/firefox/browser/omni.ja -appDir /home/user/downloads/firefox/browser 16 tab"
+pid=7226 name="TaskCon~ller #0" user=Some("user") status=Run start_time=1794132006 run_time=522730 cpu=57.32 mem=4019830784 cmdline="/home/user/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
+pid=4012693 name="sysinfo-probe" user=Some("user") status=Sleep start_time=1794654731 run_time=5 cpu=57.32 mem=35463168 cmdline="target/release/sysinfo-probe"
 field coverage: user=None 33/3549 / cmdline empty 325/3549 / exe=None 756/3549
 
 /proc mount line: proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
@@ -63,6 +63,6 @@ after kill: still_in_sysinfo=true child.try_wait()=Ok(Some(ExitStatus(unix_wait_
 
 == json ==
 snapshot json bytes=2241066 (processes=3549)
-head: {"schema":"gpui-task-manager/snapshot/v1","captured_at_unix":1794654737,"sysinfo_crate_version":"0.40.3","host_name":"onoderakeita-systemproductname","os_name":"Ubuntu","os_version":"26.04","kernel_version":"7.0.0-43-generic","uptime_secs":522800,"boot_time_unix":1794131936,"load_avg":[8.39,7.99,7.31],"physical_cores":6,"logical_cpus":12,"cpu_brand":"AMD Ryzen 5 3600 6-Core Processor","cpu_frequency_mhz":3949,"global_cpu_percent":37.35294,"per_core_cpu_percent":[42.307693,53.846157,57.692307,61.538464,51.851852,44.444443,42.307693,46.15385,36.0,37.03704,57.692307,48.0],"memory_total":673513717
+head: {"schema":"gpui-task-manager/snapshot/v1","captured_at_unix":1794654737,"sysinfo_crate_version":"0.40.3","host_name":"<host>","os_name":"Ubuntu","os_version":"26.04","kernel_version":"7.0.0-43-generic","uptime_secs":522800,"boot_time_unix":1794131936,"load_avg":[8.39,7.99,7.31],"physical_cores":6,"logical_cpus":12,"cpu_brand":"AMD Ryzen 5 3600 6-Core Processor","cpu_frequency_mhz":3949,"global_cpu_percent":37.35294,"per_core_cpu_percent":[42.307693,53.846157,57.692307,61.538464,51.851852,44.444443,42.307693,46.15385,36.0,37.03704,57.692307,48.0],"memory_total":673513717
 
 DONE

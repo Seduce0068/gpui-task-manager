@@ -6,7 +6,7 @@ Ubuntu 系デスクトップ向けの**システムタスクマネージャー**
 メモリ・ネットワーク・ディスクを監視します。クロスプラットフォームと wasm /
 ブラウザ対応を見据えた構成です。
 
-![ネイティブ版（Wayland、実データ）](notes/assets/task-manager-native-wayland.png)
+![ネイティブ版（Wayland、実データ、--redact でホスト名等をマスク）](notes/assets/task-manager-native-wayland.png)
 
 - 第一ターゲット: **Kubuntu 2026.04 / KDE Plasma 6 / Wayland**（実機検証）
 - スタック: Rust 1.92+ / `gpui-kit =0.9.1`（`gpui-pre 0.3.12`）/ `sysinfo =0.40.3` / `rustix =1.1.6`
@@ -56,18 +56,21 @@ Vulkan 対応 GPU ドライバが必要です（GTX 1660 SUPER + NVIDIA propriet
 
 ```bash
 cargo run -p tm-agent -- --once --demo      # 1 スナップショットを JSON で出力
-cargo run -p tm-agent -- --listen 127.0.0.1:18787 --token test
+# 常用時はトークンを自動生成（stderr に 1 回だけ表示）または TM_AGENT_TOKEN を使う
+TM_AGENT_TOKEN=test cargo run -p tm-agent -- --listen 127.0.0.1:18787
 curl -s -H 'Authorization: Bearer test' \
   'http://127.0.0.1:18787/api/v1/snapshot?limit=5' | jq .
 ```
 
-エージェントは `127.0.0.1` のみ bind、トークン必須、読み取り専用、CORS は
-localhost オリジンのみ許可します。
+エージェントは `127.0.0.1` のみ bind、`Authorization: Bearer` 必須、読み取り専用、
+CORS は localhost オリジンのみ許可します。`--token` はテスト専用です（argv は
+同一マシンの他プロセスから読まれ得ます）。
 
 ### wasm / ブラウザ
 
 ```bash
 cd web && trunk build --release && trunk serve   # ブラウザ版シェル（詳細は web/README.md）
+# ライブ表示: http://127.0.0.1:8080/?agent=http://127.0.0.1:18787#token=<token>
 cd poc-wasm && trunk build --release             # GPUI Web の最小スパイク
 ```
 
@@ -115,18 +118,18 @@ tm-platform  sysinfo + rustix（ネイティブ収集・シグナル）
 - ブラウザ / デモは**読み取り専用**（操作ボタン無効、エージェントに操作 API なし）
 - エージェントは `127.0.0.1` のみ bind、トークン必須、CORS は localhost のみ
 - OS 由来の文字列は制御文字・ANSI エスケープを除去して表示
-- 依存は完全ピン + `Cargo.lock`。`cargo audit` を実行済み（脆弱性 0）
+- GPUI / sysinfo / rustix は完全一致ピン、`Cargo.lock` をコミット。`cargo audit` を実行済み（脆弱性 0）
 
 ## 検証状況（2026-11-14、Runtime Proof）
 
 | 項目 | 結果 |
 |---|---|
-| `cargo test --workspace` | **102 passed / 0 failed**（core 47 / viewmodel 13 / platform 9 / agent 33） |
+| `cargo test --workspace` | **106 passed / 0 failed**（core 48 / viewmodel 13 / platform 9 / agent 36） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 成功（警告 0） |
 | `cargo fmt --all --check` | 成功 |
-| ネイティブ起動（Wayland、実データ） | 成功。622 プロセス、CPU/メモリ/ネットワーク表示、stderr 0 行（[画像](notes/assets/task-manager-native-wayland.png)） |
-| デモ起動 | 成功（[画像](notes/assets/task-manager-demo.png)） |
-| エージェント | `/healthz` 200、トークンなし 401、`limit` 動作、CORS、405、ループバック強制を確認 |
+| ネイティブ起動（Wayland、実データ） | 成功。約 620 プロセス、CPU/メモリ/ネットワーク表示、stderr 0 行（[画像](notes/assets/task-manager-native-wayland.png)、`--redact` でホスト名等をマスク） |
+| デモ起動 | 成功（`--demo`、合成データ） |
+| エージェント | `/healthz` 200、トークンなし 401、クエリトークン 401、`limit` 動作、CORS、Host 検証 403、405、ループバック強制を確認 |
 | wasm スパイク | `trunk build --release` 成功、ヘッドレス Chrome で描画・CJK・入力・fetch を確認（WebGL2 フォールバック） |
 | ブラウザ版シェル | `web/` に実装（詳細は [notes/web-shell.md](notes/web-shell.md)） |
 | `cargo audit` | 脆弱性 0 / 未保守警告 8 件（GPUI 依存由来） |

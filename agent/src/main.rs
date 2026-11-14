@@ -86,18 +86,26 @@ fn run() -> Result<(), String> {
     let mut probe = build_probe(&config)?;
 
     if config.once {
-        return print_once(probe.as_mut());
+        return print_once(probe.as_mut(), config.redact);
     }
 
     let token = match config.token {
-        Some(token) => token,
-        None => {
-            let token = auth::generate_token();
-            // The operator needs the token to talk to the agent; this is the
-            // only place it is written to the log.
-            eprintln!("tm-agent: 認証トークン (生成): {token}");
+        Some(token) => {
+            eprintln!(
+                "tm-agent: 警告: --token の値は /proc/<pid>/cmdline から同一ユーザーに読まれ得ます。常用時は --token を省略するか TM_AGENT_TOKEN を設定してください。"
+            );
             token
         }
+        None => match std::env::var("TM_AGENT_TOKEN") {
+            Ok(token) if !token.trim().is_empty() => token,
+            _ => {
+                let token = auth::generate_token();
+                // The operator needs the token to talk to the agent; this is the
+                // only place it is written to the log.
+                eprintln!("tm-agent: 認証トークン (生成): {token}");
+                token
+            }
+        },
     };
 
     let listener = TcpListener::bind(config.listen)
@@ -110,7 +118,7 @@ fn run() -> Result<(), String> {
         config.demo,
         tm_core::WIRE_SCHEMA_VERSION
     );
-    serve(&listener, probe.as_mut(), &token)
+    serve(&listener, probe.as_mut(), &token, config.redact)
 }
 
 /// Builds the probe selected by the command line.
@@ -125,12 +133,15 @@ fn build_probe(config: &args::Config) -> Result<Box<dyn SystemProbe>, String> {
 }
 
 /// Implements `--once`: one snapshot as JSON on stdout, then exit.
-fn print_once(probe: &mut dyn SystemProbe) -> Result<(), String> {
+fn print_once(probe: &mut dyn SystemProbe, redact: bool) -> Result<(), String> {
     // CPU percentages are deltas to the previous sample, so the first sample
     // is a warm-up and is not printed.
     probe.sample().map_err(|err| err.to_string())?;
     std::thread::sleep(Duration::from_millis(250));
     let mut snapshot = probe.sample().map_err(|err| err.to_string())?;
+    if redact {
+        redact_snapshot(&mut snapshot);
+    }
     let total = apply_process_limit(&mut snapshot, DEFAULT_PROCESS_LIMIT);
     let envelope = SnapshotEnvelope {
         schema_version: tm_core::WIRE_SCHEMA_VERSION,
@@ -147,11 +158,16 @@ fn print_once(probe: &mut dyn SystemProbe) -> Result<(), String> {
 ///
 /// Connections are handled one at a time: the agent serves a single local UI,
 /// and serial handling keeps the code free of shared mutable state.
-fn serve(listener: &TcpListener, probe: &mut dyn SystemProbe, token: &str) -> Result<(), String> {
+fn serve(
+    listener: &TcpListener,
+    probe: &mut dyn SystemProbe,
+    token: &str,
+    redact: bool,
+) -> Result<(), String> {
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
-                if let Err(err) = handle_connection(stream, probe, token) {
+                if let Err(err) = handle_connection(stream, probe, token, redact) {
                     eprintln!("tm-agent: 接続処理に失敗: {err}");
                 }
             }
@@ -166,6 +182,7 @@ fn handle_connection(
     mut stream: TcpStream,
     probe: &mut dyn SystemProbe,
     token: &str,
+    redact: bool,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(http::READ_TIMEOUT))?;
     stream.set_write_timeout(Some(http::WRITE_TIMEOUT))?;
@@ -188,12 +205,23 @@ fn handle_connection(
         }
     };
 
+    if let Some(host) = request.header("host") {
+        if !http::is_allowed_host(host) {
+            let response = http::Response::json(
+                403,
+                "Forbidden",
+                error_body("Host ヘッダがループバックではありません"),
+            );
+            return http::write_response(&mut stream, &response);
+        }
+    }
+
     let origin = request.header("origin").map(str::to_string);
     let allowed_origin = origin
         .as_deref()
         .filter(|origin| http::is_allowed_origin(origin));
 
-    let mut response = route(&request, probe, token);
+    let mut response = route(&request, probe, token, redact);
     if let Some(origin) = allowed_origin {
         http::add_cors_headers(&mut response, origin);
     }
@@ -201,7 +229,12 @@ fn handle_connection(
 }
 
 /// Routes a parsed request to its handler.
-fn route(request: &http::Request, probe: &mut dyn SystemProbe, token: &str) -> http::Response {
+fn route(
+    request: &http::Request,
+    probe: &mut dyn SystemProbe,
+    token: &str,
+    redact: bool,
+) -> http::Response {
     if request.method.eq_ignore_ascii_case("OPTIONS") {
         return preflight_response(request);
     }
@@ -219,7 +252,7 @@ fn route(request: &http::Request, probe: &mut dyn SystemProbe, token: &str) -> h
 
     match request.path.as_str() {
         HEALTH_PATH => health_response(),
-        SNAPSHOT_PATH => snapshot_response(request, probe, token),
+        SNAPSHOT_PATH => snapshot_response(request, probe, token, redact),
         _ => http::Response::json(
             404,
             "Not Found",
@@ -271,6 +304,7 @@ fn snapshot_response(
     request: &http::Request,
     probe: &mut dyn SystemProbe,
     token: &str,
+    redact: bool,
 ) -> http::Response {
     let Some(supplied) = auth::request_token(request) else {
         return unauthorized_response();
@@ -286,6 +320,9 @@ fn snapshot_response(
 
     match probe.sample() {
         Ok(mut snapshot) => {
+            if redact {
+                redact_snapshot(&mut snapshot);
+            }
             let total = apply_process_limit(&mut snapshot, limit);
             let envelope = SnapshotEnvelope {
                 schema_version: tm_core::WIRE_SCHEMA_VERSION,
@@ -301,6 +338,37 @@ fn snapshot_response(
                 error: &err.to_string(),
             },
         ),
+    }
+}
+
+/// Removes local identifiers from a snapshot before it is serialised.
+///
+/// Used by `--redact` so screenshots and JSON evidence can be published without
+/// exposing the host name, user names or home directory layout.
+fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot) {
+    if snapshot.hostname.is_some() {
+        snapshot.hostname = Some("host".to_string());
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default();
+    let redact_text = |value: &str| {
+        let mut out = value.to_string();
+        if !home.is_empty() {
+            out = out.replace(&home, "/home/user");
+        }
+        if !user.is_empty() {
+            out = out.replace(&user, "user");
+        }
+        out
+    };
+    for process in &mut snapshot.processes {
+        if process.user.is_some() {
+            process.user = Some("user".to_string());
+        }
+        process.command = redact_text(&process.command);
+        process.name = redact_text(&process.name);
     }
 }
 
@@ -388,7 +456,8 @@ mod tests {
             let mut probe = DemoProbe::new();
             for _ in 0..connections {
                 let (stream, _) = listener.accept().expect("accept");
-                handle_connection(stream, &mut probe, TEST_TOKEN).expect("handle connection");
+                handle_connection(stream, &mut probe, TEST_TOKEN, false)
+                    .expect("handle connection");
             }
         });
         (address, handle)
@@ -430,8 +499,10 @@ mod tests {
     fn snapshot_requires_the_bearer_token() {
         let (address, handle) = spawn_demo_server(4);
 
-        let unauthorized =
-            send_request(address, "GET /api/v1/snapshot HTTP/1.1\r\nHost: x\r\n\r\n");
+        let unauthorized = send_request(
+            address,
+            "GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
         assert!(unauthorized.starts_with("HTTP/1.1 401"), "{unauthorized}");
         assert!(unauthorized.contains("WWW-Authenticate: Bearer"));
 
@@ -447,13 +518,26 @@ mod tests {
         );
         assert!(authorized.starts_with("HTTP/1.1 200 OK"), "{authorized}");
 
+        // Tokens in the query string are rejected: URLs leak through history,
+        // Referer headers and screenshots.
         let via_query = send_request(
             address,
-            "GET /api/v1/snapshot?token=test-token HTTP/1.1\r\n\r\n",
+            "GET /api/v1/snapshot?token=test-token HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
-        assert!(via_query.starts_with("HTTP/1.1 200 OK"), "{via_query}");
+        assert!(via_query.starts_with("HTTP/1.1 401"), "{via_query}");
 
         handle.join().expect("server thread");
+    }
+
+    #[test]
+    fn foreign_host_headers_are_rejected() {
+        let (address, handle) = spawn_demo_server(1);
+        let response = send_request(
+            address,
+            "GET /api/v1/snapshot HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer test-token\r\n\r\n",
+        );
+        handle.join().expect("server thread");
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
     }
 
     #[test]
@@ -621,6 +705,21 @@ mod tests {
     }
 
     #[test]
+    fn redaction_removes_host_user_and_home_paths() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/alice".to_string());
+        let user = std::env::var("USER").unwrap_or_else(|_| "alice".to_string());
+        let mut snapshot = tm_core::demo::demo_snapshot(0);
+        snapshot.hostname = Some("my-secret-host".to_string());
+        snapshot.processes[0].user = Some(user.clone());
+        snapshot.processes[0].command = format!("{home}/private/app --flag");
+        redact_snapshot(&mut snapshot);
+        assert_eq!(snapshot.hostname.as_deref(), Some("host"));
+        assert_eq!(snapshot.processes[0].user.as_deref(), Some("user"));
+        assert!(!snapshot.processes[0].command.contains(&home));
+        assert!(!snapshot.processes[0].command.contains(&user));
+    }
+
+    #[test]
     fn process_limit_sorts_by_cpu_then_pid_and_reports_the_total() {
         let mut snapshot = tm_core::demo::demo_snapshot(0);
         let total = snapshot.processes.len();
@@ -644,7 +743,7 @@ mod tests {
 
         let limited = send_request(
             address,
-            "GET /api/v1/snapshot?limit=3&token=test-token HTTP/1.1\r\n\r\n",
+            "GET /api/v1/snapshot?limit=3 HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         assert!(limited.starts_with("HTTP/1.1 200 OK"), "{limited}");
         let body = parse_body(&limited);
@@ -661,7 +760,7 @@ mod tests {
 
         let default_limit = send_request(
             address,
-            "GET /api/v1/snapshot?token=test-token HTTP/1.1\r\n\r\n",
+            "GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         let body = parse_body(&default_limit);
         assert_eq!(
@@ -675,7 +774,7 @@ mod tests {
 
         let invalid = send_request(
             address,
-            "GET /api/v1/snapshot?token=test-token&limit=abc HTTP/1.1\r\n\r\n",
+            "GET /api/v1/snapshot?limit=abc HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         assert!(invalid.starts_with("HTTP/1.1 400 Bad Request"), "{invalid}");
 

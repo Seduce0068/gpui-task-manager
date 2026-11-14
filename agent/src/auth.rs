@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::Read;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::http::{query_param, Request};
+use crate::http::Request;
 
 /// Number of random bytes in a generated token.
 pub const TOKEN_BYTES: usize = 32;
@@ -30,6 +30,9 @@ pub fn generate_token() -> String {
             return hex_encode(&bytes);
         }
     }
+    eprintln!(
+        "tm-agent: 警告: /dev/urandom を読めないため、弱いフォールバック乱数でトークンを生成しました"
+    );
     fallback_token_bytes(&mut bytes);
     hex_encode(&bytes)
 }
@@ -86,17 +89,18 @@ pub fn constant_time_eq(expected: &str, supplied: &str) -> bool {
 
 /// Extracts the bearer token a request presents.
 ///
-/// Accepts `Authorization: Bearer <token>` first and falls back to `?token=`.
-/// The query-string form exists for `EventSource`/`<img>` style clients that
-/// cannot set headers; it is not the preferred path.
+/// Only the `Authorization: Bearer <token>` header is accepted. Tokens are
+/// deliberately **not** accepted from the query string: URLs leak through
+/// browser history, `Referer` headers, screenshots and chat messages, and the
+/// browser shell can set an `Authorization` header on its `fetch` request.
 pub fn request_token(request: &Request) -> Option<String> {
-    if let Some(header) = request.header("authorization") {
-        let (scheme, value) = header.split_once(' ')?;
-        if scheme.eq_ignore_ascii_case("bearer") && !value.trim().is_empty() {
-            return Some(value.trim().to_string());
-        }
+    let header = request.header("authorization")?;
+    let (scheme, value) = header.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") && !value.trim().is_empty() {
+        Some(value.trim().to_string())
+    } else {
+        None
     }
-    query_param(request.query.as_deref(), "token")
 }
 
 #[cfg(test)]
@@ -123,21 +127,26 @@ mod tests {
     }
 
     #[test]
-    fn request_token_prefers_the_authorization_header() {
-        let request = parse_request(
-            b"GET /api/v1/snapshot?token=query HTTP/1.1\r\nAuthorization: Bearer header",
-        )
-        .expect("valid request");
+    fn request_token_accepts_only_the_authorization_header() {
+        let request =
+            parse_request(b"GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer header")
+                .expect("valid request");
         assert_eq!(request_token(&request).as_deref(), Some("header"));
 
+        // A query token is no longer accepted: URLs leak too easily.
         let request =
             parse_request(b"GET /api/v1/snapshot?token=query HTTP/1.1").expect("valid request");
-        assert_eq!(request_token(&request).as_deref(), Some("query"));
+        assert_eq!(request_token(&request), None);
 
         let request = parse_request(b"GET /api/v1/snapshot HTTP/1.1").expect("valid request");
         assert_eq!(request_token(&request), None);
 
         let request = parse_request(b"GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Basic abc")
+            .expect("valid request");
+        assert_eq!(request_token(&request), None);
+
+        // Malformed bearer header must not fall through to anything else.
+        let request = parse_request(b"GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer")
             .expect("valid request");
         assert_eq!(request_token(&request), None);
     }
