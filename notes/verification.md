@@ -135,3 +135,22 @@ cargo run -p tm-agent -- --listen 127.0.0.1:18787 --token test
 # wasm スパイク
 cd poc-wasm && trunk build --release
 ```
+
+## 8. 独立レビューと対応（2026-11-14）
+
+`notes/review-2026-11-14.md` の独立レビュー（blocker 0 / major 8 / minor 35）を受け、
+以下を修正した。
+
+| 指摘 | 対応 |
+|---|---|
+| M1 クエリ文字列のトークン | `Authorization: Bearer` のみに変更。ブラウザは URL フラグメント + ヘッダ方式 |
+| M2 「短命トークン」記述 | 実装に合わせて「プロセス生存中は固定・再起動で無効」に修正 |
+| M3 Enter で即確定 | Enter = キャンセル、Ctrl+Enter = 確定に変更。設計書も修正 |
+| M4 2.24 MB の性能記述 | 現行実測（618 プロセス約 173 KB / 既定 500 件約 137 KB）に更新。旧値はスレッド込み 3,549 エントリの測定と注記 |
+| M5 verification の数値不一致 | 動的数値を削除し画像参照に統一。テスト件数を 106 に更新 |
+| M6 個人情報 | ネイティブ / エージェントに `--redact` を実装。スクリーンショット・証拠 JSON・デモデータを汎用化 |
+| M7 コミット未作成 | 論理単位のコミットを作成（`Cargo.lock` 含む） |
+| M8 CI 参照先 | `onoderakeita/workflows@v1` に修正 |
+| minor（Host / timeout / user サニタイズ / bidi / overlay / .gitignore / NOTICE 等） | 主要項目を修正。詳細は `notes/review-2026-11-14.md` とコミット履歴を参照 |
+
+再検証: `bash scripts/check.sh` 成功（fmt / clippy / test 106 件 / wasm check）。
