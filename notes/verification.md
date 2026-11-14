@@ -159,7 +159,7 @@ cd poc-wasm && trunk build --release
 
 - `--redact` がコマンド引数内のホスト名・tailnet ドメイン（切り詰められた
   `https://host.tailXXXX.t…` を含む）も置換するよう修正。実データで
-  `onoderakeita` / `<tailnet>` / `/home/<user>` / ユーザー名が 0 件であることを確認。
+  ローカルホスト名 / tailnet ID / `/home/<user>` / ユーザー名が 0 件であることを確認。
 - `tm-agent` の USAGE から `?token=` を削除（実装は拒否）。
 - `app/native-libs/` を Git 管理から除外（絶対パス symlink のため）。
 - `tm-platform` の未使用 serde 依存を削除。
