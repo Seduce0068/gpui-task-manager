@@ -58,7 +58,7 @@ Vulkan 対応 GPU ドライバが必要です（GTX 1660 SUPER + NVIDIA propriet
 
 ```bash
 cargo run -p tm-agent -- --once --demo      # 1 スナップショットを JSON で出力
-# 常用時はトークンを自動生成（stderr に 1 回だけ表示）または TM_AGENT_TOKEN を使う
+# 常用時はトークンを自動生成（stderr に 1 回だけ表示）、--token-file、または TM_AGENT_TOKEN を使う
 TM_AGENT_TOKEN=test cargo run -p tm-agent -- --listen 127.0.0.1:18787
 curl -s -H 'Authorization: Bearer test' \
   'http://127.0.0.1:18787/api/v1/snapshot?limit=5' | jq .
@@ -66,7 +66,8 @@ curl -s -H 'Authorization: Bearer test' \
 
 エージェントは `127.0.0.1` のみ bind、`Authorization: Bearer` 必須、読み取り専用、
 CORS は localhost オリジンのみ許可します。`--token` はテスト専用です（argv は
-同一マシンの他プロセスから読まれ得ます）。
+同一マシンの他プロセスから読まれ得ます）。常用時は `--token-file` か `TM_AGENT_TOKEN`
+を使ってください。
 
 ### wasm / ブラウザ
 
@@ -121,6 +122,8 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 
 ## セキュリティ方針（要約）
 
+詳細は [SECURITY.md](SECURITY.md) を参照してください。
+
 - `unsafe` 禁止（`#![forbid(unsafe_code)]`）、setuid なし、root 権限不要
 - シグナル操作は確認ダイアログ必須。PID 1 / 自分自身は拒否。PID + 起動時刻の
   一致を送信直前に再確認
@@ -133,7 +136,7 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 
 | 項目 | 結果 |
 |---|---|
-| `cargo test --workspace` | **108 passed / 0 failed**（core 48 / viewmodel 13 / platform 9 / agent 36 / app 2） |
+| `cargo test --workspace` | **118 passed / 0 failed**（core 49 / viewmodel 15 / platform 9 / agent 39 / app 6） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 成功（警告 0） |
 | `cargo fmt --all --check` | 成功 |
 | ネイティブ起動（Wayland、実データ） | 成功。約 620 プロセス、CPU/メモリ/ネットワーク表示、stderr 0 行（[画像](notes/assets/task-manager-native-wayland.png)、`--redact` でホスト名（コマンド引数内のホスト名・tailnet ドメインを含む）等をマスク） |

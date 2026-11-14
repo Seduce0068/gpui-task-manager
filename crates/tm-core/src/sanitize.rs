@@ -142,6 +142,42 @@ mod tests {
         assert_eq!(sanitize_display("\u{1b}[0m", 10), "");
     }
 
+    /// Deterministic pseudo-random generator used only by tests.
+    fn splitmix64(seed: u64) -> u64 {
+        let mut value = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        value ^ (value >> 31)
+    }
+
+    #[test]
+    fn sanitized_output_never_contains_control_or_bidi_characters() {
+        let mut seed = 0x1234_5678_9ABC_DEF0u64;
+        for _ in 0..500 {
+            seed = splitmix64(seed);
+            let length = (seed % 96) as usize;
+            let mut input = String::new();
+            for _ in 0..length {
+                seed = splitmix64(seed);
+                let candidate = (seed % 0x300) as u32;
+                input.push(char::from_u32(candidate).unwrap_or('x'));
+            }
+            // Inject the sequences the sanitiser exists to remove.
+            input.push('\u{1b}');
+            input.push_str("[31mred\u{202e}");
+            input.push('\u{7}');
+
+            let output = sanitize_display(&input, 32);
+            assert!(output.chars().count() <= 33, "bounded length");
+            assert!(
+                !output
+                    .chars()
+                    .any(|ch| ch.is_control() || is_bidi_control(ch)),
+                "no control/bidi characters may reach the renderer"
+            );
+        }
+    }
+
     #[test]
     fn huge_command_is_bounded() {
         let input = "x".repeat(10_000);

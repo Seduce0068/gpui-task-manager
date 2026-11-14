@@ -24,7 +24,7 @@ verified: 2026-11-14T21:10:00+09:00
 |---|---|
 | `cargo fmt --all --check` | 成功（差分なし） |
 | `cargo build -p gpui-task-manager` | 成功（警告 0） |
-| `cargo test --workspace` | **108 passed / 0 failed**（tm-core 48 / tm-viewmodel 13 / tm-platform 9 / tm-agent 36 / app 2） |
+| `cargo test --workspace` | **118 passed / 0 failed**（tm-core 49 / tm-viewmodel 15 / tm-platform 9 / tm-agent 39 / app 6） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 成功（警告 0） |
 | `cargo audit` | 脆弱性 0。未保守（unmaintained）警告 8 件（`zvariant` 系・`instant`・`paste`・`rustls-pemfile`・`rustybuzz`・`ttf-parser` など、いずれも GPUI 依存由来） |
 | バイナリサイズ（debug） | ネイティブ 166 MB / エージェント 7.0 MB（debuginfo 削減設定済み） |
@@ -166,3 +166,20 @@ cd poc-wasm && trunk build --release
 - ネットワーク集計から `lo`、ディスクから `total=0` の擬似マウントを除外。
 - スレッド数不明は「—」表示。`format_clock` / `usage_color` の単体テストを追加。
 - ADR の番号順を修正。
+
+## 9. 安全強化（追加ラウンド、2026-11-14）
+
+「安全第一」の方針で、危険操作の防止・認証・プライバシー・テストを追加した。
+
+| 項目 | 内容 | 検証 |
+|---|---|---|
+| 確認ダイアログの対象表示 | PID・ユーザー・起動からの経過・コマンドを表示し、取り違えを防止 | viewmodel テスト（identity 捕捉） |
+| 安全側キー操作 | Enter = キャンセル、Ctrl+Enter = 確定。キー対応を関数化 | app テスト 4 件 |
+| Kill シグナルの保持 | 要求したシグナルが確認後も保持される | viewmodel テスト |
+| サニタイズ堅牢性 | 制御文字・ANSI・bidi を含む 500 ケースの決定論的検査 | tm-core テスト |
+| トークン入力の安全化 | `--token-file` / `TM_AGENT_TOKEN` を追加、`--token` は警告付きテスト用 | args / main テスト + 実機で `/healthz` 200・トークンなし 401・Bearer 200、argv にトークンが現れないことを確認 |
+| エージェントの安全テスト | stale start_time・PID 0/1/self・Host 検証・クエリトークン拒否・redact | platform / agent テスト |
+| 公開物の衛生 | `--redact` がコマンド引数内のホスト名 / tailnet ドメインも置換 | 実データで 0 件を確認 |
+| ポリシー文書 | `SECURITY.md`（安全原則・脅威モデル・残余リスク） | レビュー |
+
+追加後のゲート: `bash scripts/check.sh` 成功（fmt / clippy / test 118 件 / wasm check）。

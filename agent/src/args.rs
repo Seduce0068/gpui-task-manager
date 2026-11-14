@@ -5,6 +5,7 @@
 //! listen address is rejected before a socket is opened.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 /// Default listen address (loopback only).
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
@@ -14,11 +15,12 @@ pub const USAGE: &str = "\
 tm-agent — 読み取り専用のループバック・スナップショットエージェント
 
 使い方:
-  tm-agent [--listen ADDR] [--token TOKEN] [--demo] [--once] [--redact]
+  tm-agent [--listen ADDR] [--token TOKEN | --token-file PATH] [--demo] [--once] [--redact]
 
 オプション:
   --listen ADDR   待ち受けアドレス (既定: 127.0.0.1:8787、ループバックのみ)
-  --token TOKEN   Bearer トークン (省略時は起動時に生成して stderr に表示)
+  --token TOKEN   Bearer トークン (テスト用。argv は他プロセスから見える)
+  --token-file PATH  トークンをファイルから読む (末尾の改行は除去)
   --demo          実機ではなく決定的なデモデータを返す
   --once          スナップショットを 1 回だけ stdout に JSON で出して終了（先頭 500 件）
   --redact        ホスト名・ユーザー名・ホームパスを伏せて返す（公開用スクリーンショット）
@@ -40,6 +42,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Explicit bearer token, or `None` to generate one at start-up.
     pub token: Option<String>,
+    /// File containing the bearer token (preferred over `--token`).
+    pub token_file: Option<PathBuf>,
     /// Serve deterministic demo data instead of the real machine.
     pub demo: bool,
     /// Print one snapshot and exit instead of serving HTTP.
@@ -57,6 +61,7 @@ impl Default for Config {
                 .parse()
                 .expect("DEFAULT_LISTEN is a valid socket address"),
             token: None,
+            token_file: None,
             demo: false,
             once: false,
             redact: false,
@@ -97,6 +102,13 @@ where
                 }
                 config.token = Some(value);
             }
+            "--token-file" => {
+                let value = take_value(flag, inline_value, &mut args)?;
+                if value.trim().is_empty() {
+                    return Err("--token-file に空文字は指定できません".to_string());
+                }
+                config.token_file = Some(PathBuf::from(value));
+            }
             "--demo" => {
                 reject_inline_value(flag, inline_value)?;
                 config.demo = true;
@@ -115,6 +127,10 @@ where
             }
             other => return Err(format!("不明な引数です: {other}\n\n{USAGE}")),
         }
+    }
+
+    if config.token.is_some() && config.token_file.is_some() {
+        return Err("--token と --token-file は同時に指定できません".to_string());
     }
 
     if !config.listen.ip().is_loopback() {
@@ -161,6 +177,7 @@ mod tests {
         let config = parse_args(&[]).expect("defaults");
         assert_eq!(config.listen, "127.0.0.1:8787".parse().expect("addr"));
         assert_eq!(config.token, None);
+        assert_eq!(config.token_file, None);
         assert!(!config.demo);
         assert!(!config.once);
         assert!(!config.redact);
@@ -192,6 +209,23 @@ mod tests {
             parse_args(&["--listen=127.0.0.1:9000", "--token=abc"]).expect("inline values");
         assert_eq!(config.listen, "127.0.0.1:9000".parse().expect("addr"));
         assert_eq!(config.token.as_deref(), Some("abc"));
+    }
+
+    #[test]
+    fn parses_a_token_file() {
+        let config = parse_args(&["--token-file", "/tmp/tm-agent-token"]).expect("token file");
+        assert_eq!(
+            config.token_file.as_deref(),
+            Some(std::path::Path::new("/tmp/tm-agent-token"))
+        );
+        assert_eq!(config.token, None);
+    }
+
+    #[test]
+    fn rejects_token_and_token_file_together() {
+        let error = parse_args(&["--token", "secret", "--token-file", "/tmp/x"])
+            .expect_err("must reject two token sources");
+        assert!(error.contains("同時に指定できません"), "{error}");
     }
 
     #[test]
