@@ -871,7 +871,7 @@ impl TaskManagerApp {
                 .gap_2()
                 .cursor_pointer()
                 .when(selected, |this| this.bg(rgb(C_SURFACE)))
-                .hover(|style| style.bg(rgb(C_MANTLE)))
+                .when(!selected, |this| this.hover(|style| style.bg(rgb(C_MANTLE))))
                 .on_click(cx.listener(move |this, _event, window, cx| {
                     this.focus_handle.focus(window, cx);
                     this.handle_command(Command::Select(Some(key)), cx);
