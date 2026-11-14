@@ -286,6 +286,19 @@ PID の別プロセスが起動する可能性がある。対策を多層化す�
   `fetch_http_client` を注入する。
 - wasm サイズは 14 MB（gzip 3.6 MB、wasm-opt 未適用）。配布時は最適化が必要。
 
+### 6.5 ブラウザ版シェルの実装結果（`web/`）
+
+- `web/` は独立 crate（親 workspace 外）。`tm-core` / `tm-viewmodel` を path 依存で共有。
+- `cargo check --target wasm32-unknown-unknown --manifest-path web/Cargo.toml` と
+  `trunk build --release` が成功。
+- ヘッドレス Chrome 157 + CDP で、デモ / ライブ（`tm-agent --redact`）/
+  エージェント停止時の 3 モードを検証。描画・1 秒更新・スクロール・行クリック・
+  絞り込み・ソート・エラー表示を確認し、panic / JS 例外は 0。
+- ライブ接続は URL フラグメント `#token=` + `Authorization: Bearer` ヘッダ方式。
+  クエリ文字列のトークンは使用しない。
+- 証拠: `notes/web-shell.md`、`notes/assets/web-shell-*.png`、
+  `web/verification/web-shell-evidence-*.json`。
+
 ---
 
 ## 7. セキュリティ設計
@@ -575,6 +588,9 @@ URL フラグメントでトークンを渡し、`fetch` の `Authorization: Bea
 - ライトテーマ、設定永続化、自動更新は未実装。
 - GPUI 系の完全ピンは更新を止めるため、定期的な見直しが必要。
 - ブラウザ版の wasm は 14 MB（gzip 3.6 MB）で、wasm-opt 未適用。
+- ブラウザ版は単一ウィンドウのみ（ポップアップ / ダイアログ不可）。CJK は
+  Canvas フォールバック描画のため、ネイティブのシェーピングより品質が劣る。
+- ブラウザ版の検索は ASCII 入力のみ（IME 未対応）。
 - ヘッドレス環境では WebGPU が使えず WebGL2 フォールバックになる。実 GPU での
   WebGPU 描画は未確認。
 - IME 入力は未対応（`EntityInputHandler` の実装が必要）。
