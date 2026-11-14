@@ -150,7 +150,7 @@ cd poc-wasm && trunk build --release
 | M5 verification の数値不一致 | 動的数値を削除し画像参照に統一。テスト件数を 106 に更新 |
 | M6 個人情報 | ネイティブ / エージェントに `--redact` を実装。スクリーンショット・証拠 JSON・デモデータを汎用化 |
 | M7 コミット未作成 | 論理単位のコミットを作成（`Cargo.lock` 含む） |
-| M8 CI 参照先 | `onoderakeita/workflows@v1` に修正 |
+| M8 CI 参照先 | `Seduce0068/workflows@v1` に修正（旧 `onoderakeita` 名はリダイレクト。Actions の `uses:` は現行名を使う） |
 | minor（Host / timeout / user サニタイズ / bidi / overlay / .gitignore / NOTICE 等） | 主要項目を修正。詳細は `notes/review-2026-11-14.md` とコミット履歴を参照 |
 
 再検証: `bash scripts/check.sh` 成功（fmt / clippy / test 108 件 / wasm check）。
