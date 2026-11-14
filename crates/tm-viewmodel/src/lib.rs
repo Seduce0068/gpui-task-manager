@@ -81,6 +81,12 @@ pub struct PendingKill {
     pub key: ProcessKey,
     /// Display name captured when the dialog opened.
     pub name: String,
+    /// Command line captured when the dialog opened (already sanitised by the
+    /// platform adapter). Shown in the confirmation dialog so the user can
+    /// verify the target before sending a signal.
+    pub command: String,
+    /// Owning user, when known.
+    pub user: Option<String>,
     /// Signal that will be sent on confirmation.
     pub signal: Signal,
 }
@@ -416,6 +422,8 @@ impl Dashboard {
         self.pending_kill = Some(PendingKill {
             key,
             name: process.name.clone(),
+            command: process.command.clone(),
+            user: process.user.clone(),
             signal,
         });
         self.status = None;
@@ -701,6 +709,37 @@ mod tests {
         }
         assert_eq!(dashboard.history().len(), 3);
         assert!(dashboard.cpu_label().ends_with('%'));
+    }
+
+    #[test]
+    fn pending_kill_captures_the_process_identity() {
+        let mut dashboard = dashboard();
+        ingest_ticks(&mut dashboard, 1);
+        dashboard.apply(Command::RequestSignal {
+            key: firefox_key(),
+            signal: Signal::Terminate,
+        });
+        let pending = dashboard.pending_kill().expect("pending signal");
+        assert_eq!(pending.name, "firefox");
+        assert!(pending.command.contains("firefox"));
+        assert_eq!(pending.user.as_deref(), Some("user"));
+    }
+
+    #[test]
+    fn confirmation_preserves_the_requested_signal() {
+        let mut dashboard = dashboard();
+        ingest_ticks(&mut dashboard, 1);
+        dashboard.apply(Command::RequestSignal {
+            key: firefox_key(),
+            signal: Signal::Kill,
+        });
+        assert_eq!(
+            dashboard.apply(Command::ConfirmKill),
+            vec![Effect::Signal {
+                key: firefox_key(),
+                signal: Signal::Kill
+            }]
+        );
     }
 
     #[test]

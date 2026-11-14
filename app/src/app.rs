@@ -235,13 +235,8 @@ impl TaskManagerApp {
         let alt = event.keystroke.modifiers.alt;
 
         if self.dashboard.pending_kill().is_some() {
-            match key.as_str() {
-                "escape" => self.handle_command(Command::CancelKill, cx),
-                // Safe default: a single Enter cancels. Confirming a destructive
-                // signal requires Ctrl+Enter or an explicit click.
-                "enter" if control => self.handle_command(Command::ConfirmKill, cx),
-                "enter" => self.handle_command(Command::CancelKill, cx),
-                _ => {}
+            if let Some(command) = dialog_command(&key, control) {
+                self.handle_command(command, cx);
             }
             return;
         }
@@ -1251,6 +1246,18 @@ impl TaskManagerApp {
 
     fn kill_dialog(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let pending = self.dashboard.pending_kill().cloned()?;
+        let age = self
+            .dashboard
+            .snapshot()
+            .map(|snapshot| {
+                format::format_process_age(
+                    snapshot.sampled_at.as_secs(),
+                    pending.key.start_time_secs,
+                )
+            })
+            .unwrap_or_else(|| "—".to_string());
+        let user = pending.user.as_deref().unwrap_or("—").to_string();
+        let command = self.display(&pending.command);
         let (color, label) = match pending.signal {
             Signal::Kill => (C_RED, "強制終了"),
             Signal::Terminate => (C_RED, "終了"),
@@ -1290,11 +1297,27 @@ impl TaskManagerApp {
                                 .text_sm()
                                 .text_color(rgb(C_SUBTEXT))
                                 .child(format!(
-                                    "「{}」（PID {}）に {} を送信します。",
+                                    "「{}」（PID {} / ユーザー {} / 起動から {}）に {} を送信します。",
                                     pending.name,
                                     pending.key.pid,
+                                    user,
+                                    age,
                                     pending.signal.label()
                                 )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(C_MUTED))
+                                .child("コマンド（対象確認用）"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(C_SUBTEXT))
+                                .max_h(px(80.0))
+                                .overflow_hidden()
+                                .child(command),
                         )
                         .child(
                             div()
@@ -1502,4 +1525,49 @@ fn now_unix_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Maps a key press while the confirmation dialog is open to a safe action.
+///
+/// A single Enter always cancels; confirming a signal requires Ctrl+Enter or an
+/// explicit click on the confirm button. This is the safety-critical part of the
+/// dialog: an accidental Enter must never terminate a process.
+fn dialog_command(key: &str, control: bool) -> Option<Command> {
+    match key {
+        "escape" => Some(Command::CancelKill),
+        "enter" if control => Some(Command::ConfirmKill),
+        "enter" => Some(Command::CancelKill),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Explicit imports: the crate-root `use gpui_kit::*` re-exports a `test`
+    // attribute macro that would shadow the built-in `#[test]` if `super::*`
+    // were imported here.
+    use super::dialog_command;
+    use tm_viewmodel::Command;
+
+    #[test]
+    fn enter_cancels_the_confirmation_dialog() {
+        assert_eq!(dialog_command("enter", false), Some(Command::CancelKill));
+    }
+
+    #[test]
+    fn ctrl_enter_confirms_the_confirmation_dialog() {
+        assert_eq!(dialog_command("enter", true), Some(Command::ConfirmKill));
+    }
+
+    #[test]
+    fn escape_cancels_the_confirmation_dialog() {
+        assert_eq!(dialog_command("escape", false), Some(Command::CancelKill));
+    }
+
+    #[test]
+    fn other_keys_are_ignored_while_the_dialog_is_open() {
+        assert_eq!(dialog_command("down", false), None);
+        assert_eq!(dialog_command("space", false), None);
+        assert_eq!(dialog_command("enter", true), Some(Command::ConfirmKill));
+    }
 }

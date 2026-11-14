@@ -89,14 +89,18 @@ fn run() -> Result<(), String> {
         return print_once(probe.as_mut(), config.redact);
     }
 
-    let token = match config.token {
-        Some(token) => {
+    let token = match (config.token, config.token_file.as_deref()) {
+        (Some(_), Some(_)) => {
+            return Err("--token と --token-file は同時に指定できません".to_string());
+        }
+        (Some(token), None) => {
             eprintln!(
-                "tm-agent: 警告: --token の値は /proc/<pid>/cmdline から同一ユーザーに読まれ得ます。常用時は --token を省略するか TM_AGENT_TOKEN を設定してください。"
+                "tm-agent: 警告: --token の値は /proc/<pid>/cmdline から同一ユーザーに読まれ得ます。常用時は --token-file か TM_AGENT_TOKEN を使ってください。"
             );
             token
         }
-        None => match std::env::var("TM_AGENT_TOKEN") {
+        (None, Some(path)) => read_token_file(path)?,
+        (None, None) => match std::env::var("TM_AGENT_TOKEN") {
             Ok(token) if !token.trim().is_empty() => token,
             _ => {
                 let token = auth::generate_token();
@@ -119,6 +123,21 @@ fn run() -> Result<(), String> {
         tm_core::WIRE_SCHEMA_VERSION
     );
     serve(&listener, probe.as_mut(), &token, config.redact)
+}
+
+/// Reads a bearer token from a file, trimming the trailing newline.
+///
+/// Preferred over `--token`: file contents are not exposed through
+/// `/proc/<pid>/cmdline`. Empty files are rejected so a misconfiguration cannot
+/// start an agent with an empty token.
+fn read_token_file(path: &std::path::Path) -> Result<String, String> {
+    let contents = std::fs::read_to_string(path)
+        .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
+    let token = contents.trim();
+    if token.is_empty() {
+        return Err(format!("トークンファイルが空です: {}", path.display()));
+    }
+    Ok(token.to_string())
 }
 
 /// Builds the probe selected by the command line.
@@ -788,6 +807,17 @@ mod tests {
         assert!(parse_process_limit(Some("limit=0")).is_err());
         assert!(parse_process_limit(Some("limit=abc")).is_err());
         assert!(parse_process_limit(Some("limit=")).is_err());
+    }
+
+    #[test]
+    fn token_file_is_trimmed_and_empty_files_are_rejected() {
+        let path =
+            std::env::temp_dir().join(format!("tm-agent-token-{}-{}", std::process::id(), "read"));
+        std::fs::write(&path, "secret-token\n").expect("write token file");
+        assert_eq!(read_token_file(&path).expect("read token"), "secret-token");
+        std::fs::write(&path, "   \n").expect("write empty token file");
+        assert!(read_token_file(&path).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
