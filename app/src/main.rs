@@ -1,7 +1,11 @@
 //! GPUI Task Manager — native shell entry point.
 //!
+//! The binary crate forbids `unsafe` like every other crate in the workspace.
+//!
 //! Run with `cargo run -p gpui-task-manager` for live system data, or
 //! `cargo run -p gpui-task-manager -- --demo` for deterministic demo data.
+
+#![forbid(unsafe_code)]
 
 mod app;
 mod theme;

@@ -11,8 +11,9 @@ pub const MAX_NAME_CHARS: usize = 64;
 /// Maximum number of characters kept from a command line.
 pub const MAX_COMMAND_CHARS: usize = 240;
 
-/// Removes ANSI escape sequences and control characters, collapses whitespace
-/// and truncates to `max_chars` characters (not bytes).
+/// Removes ANSI escape sequences, control characters and Unicode bidi control
+/// characters, collapses whitespace and truncates to `max_chars` characters
+/// (not bytes).
 ///
 /// Truncation happens on a character boundary and appends `…`, so CJK process
 /// names are never cut in the middle of a code point.
@@ -24,7 +25,11 @@ pub fn sanitize_display(input: &str, max_chars: usize) -> String {
     let mut truncated = false;
 
     for ch in stripped.chars() {
-        let ch = if ch.is_control() { ' ' } else { ch };
+        let ch = if ch.is_control() || is_bidi_control(ch) {
+            ' '
+        } else {
+            ch
+        };
         if ch == ' ' {
             if previous_was_space {
                 continue;
@@ -47,6 +52,18 @@ pub fn sanitize_display(input: &str, max_chars: usize) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Returns `true` for Unicode bidirectional control characters.
+///
+/// These are not `char::is_control()` (they are format characters), but a
+/// process name containing an RTL override can still reorder the surrounding
+/// text. Replacing them with spaces keeps the rendered layout predictable.
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Removes CSI/OSC style escape sequences.
@@ -100,6 +117,12 @@ mod tests {
             sanitize_display("\u{1b}]0;title\u{7}after", 64),
             "0;title after"
         );
+    }
+
+    #[test]
+    fn bidi_control_characters_are_removed() {
+        assert_eq!(sanitize_display("a\u{202e}b\u{2066}c", 64), "a b c");
+        assert_eq!(sanitize_display("\u{200f}file", 64), "file");
     }
 
     #[test]
