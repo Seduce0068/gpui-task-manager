@@ -30,3 +30,10 @@
 - レビュー残余対応: `--redact` のコマンド引数内ホスト名 / tailnet ドメイン対応、
   USAGE 修正、native-libs の Git 管理除外、未使用依存削除、lo / 擬似マウント除外、
   スレッド不明表示、app の単体テスト追加、ADR 番号順修正。
+
+## 2026-11-14（GitHub 公開準備）
+
+- `gh` で認証確認（account: `onoderakeita` / 現行 login: `Seduce0068`、scopes: repo, workflow）。
+- 既存 `Seduce0068/workflows`（public）を確認し、CI 参照を現行名 `Seduce0068/workflows@v1` に修正。
+- 個人情報を含む過去履歴を push しないよう、**クリーンな1コミットの `main`** を作成して
+  private リポジトリへ push する方針（ローカル `archive/master` に旧履歴を保持）。
