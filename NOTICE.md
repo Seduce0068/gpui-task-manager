@@ -16,7 +16,9 @@
 | [rustix](https://github.com/bytecodealliance/rustix) 1.1.6 | Apache-2.0 WITH LLVM-exception OR MIT | 安全なシグナル API |
 | [serde](https://serde.rs) / [serde_json](https://github.com/serde-rs/json) | Apache-2.0 OR MIT | JSON シリアライズ |
 | [wasm-bindgen](https://github.com/rustwasm/wasm-bindgen) | Apache-2.0 OR MIT | wasm バインディング（web シェル） |
-| [web-sys](https://github.com/rustwasm/wasm-bindgen) | Apache-2.0 OR MIT | ブラウザ API（web シェル） |
+| [web-sys](https://github.com/rustwasm/wasm-bindgen) / [js-sys](https://github.com/rustwasm/wasm-bindgen) | Apache-2.0 OR MIT | ブラウザ API（web シェル） |
+| [console_error_panic_hook](https://github.com/rustwasm/console_error_panic_hook) | Apache-2.0 OR MIT | ブラウザコンソールへの panic 出力 |
+| [anyhow](https://github.com/dtolnay/anyhow) / [futures](https://github.com/rust-lang/futures-rs) / [log](https://github.com/rust-lang/log) | Apache-2.0 OR MIT | web シェルのエラー処理・非同期・ログ |
 
 ## 参考にした調査（コードはコピーしていない）
 

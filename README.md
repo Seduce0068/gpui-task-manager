@@ -8,6 +8,8 @@ Ubuntu 系デスクトップ向けの**システムタスクマネージャー**
 
 ![ネイティブ版（Wayland、実データ、--redact でホスト名等をマスク）](notes/assets/task-manager-native-wayland.png)
 
+![ブラウザ版（GPUI Web / wasm、ライブデータ、--redact 適用）](notes/assets/web-shell-08-final-live.png)
+
 - 第一ターゲット: **Kubuntu 2026.04 / KDE Plasma 6 / Wayland**（実機検証）
 - スタック: Rust 1.92+ / `gpui-kit =0.9.1`（`gpui-pre 0.3.12`）/ `sysinfo =0.40.3` / `rustix =1.1.6`
 - ライセンス: **Apache-2.0**（第三者表示は [NOTICE.md](NOTICE.md)）
@@ -69,10 +71,21 @@ CORS は localhost オリジンのみ許可します。`--token` はテスト専
 ### wasm / ブラウザ
 
 ```bash
-cd web && trunk build --release && trunk serve   # ブラウザ版シェル（詳細は web/README.md）
+# ブラウザ版シェル（読み取り専用）
+cd web && trunk build --release && trunk serve
+# デモ表示:  http://127.0.0.1:8080/
 # ライブ表示: http://127.0.0.1:8080/?agent=http://127.0.0.1:18787#token=<token>
-cd poc-wasm && trunk build --release             # GPUI Web の最小スパイク
+#   （トークンは URL フラグメントで渡し、fetch の Authorization ヘッダで送る）
+
+# GPUI Web の最小スパイク（Runtime Proof）
+cd poc-wasm && trunk build --release
 ```
+
+ブラウザ版は `tm-core` / `tm-viewmodel` をネイティブ版と共有し、GPUI Web
+（`gpui-pre-web`、WebGPU → WebGL2 自動フォールバック）で描画します。
+`tm-agent` に接続しない場合は決定的なデモデータで動作します。プロセス操作は
+**提供しません**（読み取り専用）。wasm サイズは約 14 MB（gzip 3.6 MB、
+wasm-opt 未適用）。
 
 ## アーキテクチャ
 
@@ -104,7 +117,7 @@ tm-platform  sysinfo + rustix（ネイティブ収集・シグナル）
 | `crates/tm-viewmodel/` | `Dashboard` reducer、`Command` / `Effect`、確認ダイアログ状態、選択追従 |
 | `crates/tm-platform/` | `NativeProbe`（sysinfo 収集、rustix シグナル、PID 再利用防御） |
 | `app/` | ネイティブ GPUI シェル（概要カード、仮想リスト、詳細パネル、ダイアログ） |
-| `web/` | wasm シェル（GPUI Web + デモ / エージェント） |
+| `web/` | wasm シェル（GPUI Web + デモ / エージェント接続、読み取り専用） |
 | `poc-wasm/` | GPUI Web の最小スパイク（Runtime Proof・スクリーンショット） |
 | `agent/` | ブラウザ用の読み取り専用ループバック HTTP エージェント |
 | `notes/` | 調査ノート・wasm スパイク・検証ログ |
@@ -131,10 +144,12 @@ tm-platform  sysinfo + rustix（ネイティブ収集・シグナル）
 | デモ起動 | 成功（`--demo`、合成データ） |
 | エージェント | `/healthz` 200、トークンなし 401、クエリトークン 401、`limit` 動作、CORS、Host 検証 403、405、ループバック強制を確認 |
 | wasm スパイク | `trunk build --release` 成功、ヘッドレス Chrome で描画・CJK・入力・fetch を確認（WebGL2 フォールバック） |
-| ブラウザ版シェル | `web/` に実装（詳細は [notes/web-shell.md](notes/web-shell.md)） |
+| ブラウザ版シェル | `web/` に実装。デモ / ライブ（agent 接続）をヘッドレス Chrome で検証（[画像](notes/assets/web-shell-08-final-live.png)、詳細は [notes/web-shell.md](notes/web-shell.md)） |
 | `cargo audit` | 脆弱性 0 / 未保守警告 8 件（GPUI 依存由来） |
 
-詳細は [notes/verification.md](notes/verification.md) を参照してください。
+詳細は [notes/verification.md](notes/verification.md)、ブラウザ版は
+[notes/web-shell.md](notes/web-shell.md)、独立レビューは
+[notes/review-2026-11-14.md](notes/review-2026-11-14.md) を参照してください。
 
 ## 既知の制限
 

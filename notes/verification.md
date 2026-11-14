@@ -24,7 +24,7 @@ verified: 2026-11-14T21:10:00+09:00
 |---|---|
 | `cargo fmt --all --check` | 成功（差分なし） |
 | `cargo build -p gpui-task-manager` | 成功（警告 0） |
-| `cargo test --workspace` | **103 passed / 0 failed**（tm-core 47 / tm-viewmodel 13 / tm-platform 9 / tm-agent 33） |
+| `cargo test --workspace` | **106 passed / 0 failed**（tm-core 48 / tm-viewmodel 13 / tm-platform 9 / tm-agent 36） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 成功（警告 0） |
 | `cargo audit` | 脆弱性 0。未保守（unmaintained）警告 8 件（`zvariant` 系・`instant`・`paste`・`rustls-pemfile`・`rustybuzz`・`ttf-parser` など、いずれも GPUI 依存由来） |
 | バイナリサイズ（debug） | ネイティブ 166 MB / エージェント 7.0 MB（debuginfo 削減設定済み） |
@@ -93,7 +93,19 @@ $ cargo run -q -p tm-agent -- --once | head -c 120
 
 ### 5.1 ブラウザ版シェル（`web/`）
 
-`task-4` として実装中。結果は `notes/web-shell.md` に追記する。
+`web/` に読み取り専用シェルを実装し、ヘッドレス Chrome 157 + CDP で検証した
+（詳細: `notes/web-shell.md`）。
+
+| モード | 結果 |
+|---|---|
+| デモ（DemoProbe） | 描画・1 秒更新・スクロール・行クリック・絞り込み・ソートを確認（failures 0） |
+| ライブ（`tm-agent --redact`） | 実プロセス 500 件（全 636 件中）を表示。行クリック・絞り込み・ソート・更新を確認（failures 0）。`#token=` + `Authorization: Bearer` を CDP の Network 証拠で確認 |
+| エージェント停止 | デモへフォールバックせず、`live_error=1` とエラー表示（failures 0） |
+| コンソール | panic / JS 例外 0（WebGL2 フォールバック等の想定内警告のみ） |
+
+- `cargo check --target wasm32-unknown-unknown --manifest-path web/Cargo.toml`: 成功
+- `cd web && trunk build --release`: 成功（wasm 14.1 MiB / gzip 3.5 MiB、JS 156 KiB）
+- 証拠: `notes/assets/web-shell-*.png`（18 枚）、`web/verification/web-shell-evidence-*.json`
 
 ## 6. 既知の制限・未検証
 
