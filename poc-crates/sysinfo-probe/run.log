@@ -1,4 +1,4 @@
-   Compiling sysinfo-probe v0.1.0 (/home/<user>/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-probe)
+   Compiling sysinfo-probe v0.1.0 (/home/user/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-probe)
     Finished `release` profile [optimized] target(s) in 0.62s
      Running `target/release/sysinfo-probe`
 == sysinfo probe: crate version 0.40.3 ==
@@ -47,11 +47,11 @@ disk="overlay" mount="/var/lib/docker/rootfs/overlayfs/530f50b2009a67ea73b07074c
 == processes ==
 process_count=3549
 top 5 by cpu:
-pid=6977 name="firefox-bin" user=Some("<user>") status=Sleep start_time=1794132006 run_time=522730 cpu=214.01 mem=4018008064 cmdline="/home/<user>/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
-pid=8545 name="Isolated Web Co" user=Some("<user>") status=Run start_time=1794132011 run_time=522725 cpu=76.43 mem=2690158592 cmdline="/home/<user>/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {08180635-df7a-4c53-90f7-94b9bb463c8d} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/<user>/downloads/firefox/omni.ja -appomni /home/<user>/downloads/firefox/browser/omni.ja -appDir /home/<user>/downloads/firefox/browser 13 tab"
-pid=8577 name="Isolated Web Co" user=Some("<user>") status=Sleep start_time=1794132011 run_time=522725 cpu=72.61 mem=2446483456 cmdline="/home/<user>/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {ebcd3eb9-b28e-4bea-8333-3f3e8e4b22b3} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/<user>/downloads/firefox/omni.ja -appomni /home/<user>/downloads/firefox/browser/omni.ja -appDir /home/<user>/downloads/firefox/browser 16 tab"
-pid=7226 name="TaskCon~ller #0" user=Some("<user>") status=Run start_time=1794132006 run_time=522730 cpu=57.32 mem=4019830784 cmdline="/home/<user>/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
-pid=4012693 name="sysinfo-probe" user=Some("<user>") status=Sleep start_time=1794654731 run_time=5 cpu=57.32 mem=35463168 cmdline="target/release/sysinfo-probe"
+pid=6977 name="firefox-bin" user=Some("user") status=Sleep start_time=1794132006 run_time=522730 cpu=214.01 mem=4018008064 cmdline="/home/user/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
+pid=8545 name="Isolated Web Co" user=Some("user") status=Run start_time=1794132011 run_time=522725 cpu=76.43 mem=2690158592 cmdline="/home/user/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {08180635-df7a-4c53-90f7-94b9bb463c8d} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/user/downloads/firefox/omni.ja -appomni /home/user/downloads/firefox/browser/omni.ja -appDir /home/user/downloads/firefox/browser 13 tab"
+pid=8577 name="Isolated Web Co" user=Some("user") status=Sleep start_time=1794132011 run_time=522725 cpu=72.61 mem=2446483456 cmdline="/home/user/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {ebcd3eb9-b28e-4bea-8333-3f3e8e4b22b3} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/user/downloads/firefox/omni.ja -appomni /home/user/downloads/firefox/browser/omni.ja -appDir /home/user/downloads/firefox/browser 16 tab"
+pid=7226 name="TaskCon~ller #0" user=Some("user") status=Run start_time=1794132006 run_time=522730 cpu=57.32 mem=4019830784 cmdline="/home/user/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
+pid=4012693 name="sysinfo-probe" user=Some("user") status=Sleep start_time=1794654731 run_time=5 cpu=57.32 mem=35463168 cmdline="target/release/sysinfo-probe"
 field coverage: user=None 33/3549 / cmdline empty 325/3549 / exe=None 756/3549
 
 /proc mount line: proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0

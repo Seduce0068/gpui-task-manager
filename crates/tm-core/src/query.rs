@@ -273,7 +273,7 @@ mod tests {
             key: ProcessKey::new(pid, 1_000 + pid as u64),
             name: name.to_string(),
             command: format!("/usr/bin/{name} --flag"),
-            user: Some("<user>".to_string()),
+            user: Some("user".to_string()),
             status: ProcessStatus::Sleeping,
             cpu_percent: cpu,
             memory_bytes: memory,
@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn text_filter_matches_name_command_user_and_pid() {
         let processes = sample();
-        for query in ["fire", "/usr/bin/code", "<user>", "100"] {
+        for query in ["fire", "/usr/bin/code", "user", "100"] {
             let filter = Filter {
                 text: query.to_string(),
                 ..Filter::default()

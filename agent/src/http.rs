@@ -20,7 +20,7 @@ use std::time::Duration;
 pub const MAX_HEADER_BYTES: usize = 8 * 1024;
 
 /// How long a client may take to send the request head.
-pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
+pub const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long writing the response may take.
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -230,6 +230,29 @@ pub fn write_response(stream: &mut TcpStream, response: &Response) -> io::Result
     Ok(())
 }
 
+/// Returns `true` when the `Host` header names the loopback interface.
+///
+/// This is a defence-in-depth measure against DNS rebinding: a page on an
+/// attacker-controlled domain that resolves to 127.0.0.1 would still send its
+/// own host name in the `Host` header. Token authentication already blocks it,
+/// but rejecting the request earlier keeps the attack surface smaller.
+pub fn is_allowed_host(host: &str) -> bool {
+    let host = host.trim();
+    let hostname = if let Some(rest) = host.strip_prefix('[') {
+        // IPv6 literal: [::1]:port
+        match rest.split_once(']') {
+            Some((address, _)) => address,
+            None => return false,
+        }
+    } else {
+        match host.rsplit_once(':') {
+            Some((address, port)) if port.chars().all(|ch| ch.is_ascii_digit()) => address,
+            _ => host,
+        }
+    };
+    hostname.eq_ignore_ascii_case("localhost") || hostname == "127.0.0.1" || hostname == "::1"
+}
+
 /// Returns `true` for browser origins the agent is willing to expose data to.
 ///
 /// Only plain `http` origins on the loopback host are accepted: the agent
@@ -402,6 +425,28 @@ mod tests {
             head.push_str(&format!("\r\nX-{index}: v"));
         }
         assert_eq!(parse_request(head.as_bytes()), Err(ParseError::TooLarge));
+    }
+
+    #[test]
+    fn allows_only_loopback_hosts() {
+        for allowed in [
+            "127.0.0.1",
+            "127.0.0.1:18787",
+            "localhost",
+            "localhost:18787",
+            "[::1]:18787",
+        ] {
+            assert!(is_allowed_host(allowed), "{allowed} should be allowed");
+        }
+        for rejected in [
+            "evil.example",
+            "evil.example:80",
+            "10.0.0.1:18787",
+            "[::1",
+            "",
+        ] {
+            assert!(!is_allowed_host(rejected), "{rejected} should be rejected");
+        }
     }
 
     #[test]

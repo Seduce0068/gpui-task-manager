@@ -78,11 +78,12 @@ pub struct TaskManagerApp {
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
     demo_mode: bool,
+    redact: bool,
 }
 
 impl TaskManagerApp {
     /// Creates the application with the requested backend.
-    pub fn new(cx: &mut Context<Self>, demo: bool) -> Self {
+    pub fn new(cx: &mut Context<Self>, demo: bool, redact: bool) -> Self {
         // The factory is the only place that knows which backend is in use, so
         // adding a replay or remote probe later does not touch the UI code.
         let (probe, init_error): (Box<dyn SystemProbe>, Option<String>) = if demo {
@@ -113,6 +114,7 @@ impl TaskManagerApp {
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             demo_mode,
+            redact,
         }
     }
 
@@ -235,7 +237,10 @@ impl TaskManagerApp {
         if self.dashboard.pending_kill().is_some() {
             match key.as_str() {
                 "escape" => self.handle_command(Command::CancelKill, cx),
-                "enter" => self.handle_command(Command::ConfirmKill, cx),
+                // Safe default: a single Enter cancels. Confirming a destructive
+                // signal requires Ctrl+Enter or an explicit click.
+                "enter" if control => self.handle_command(Command::ConfirmKill, cx),
+                "enter" => self.handle_command(Command::CancelKill, cx),
                 _ => {}
             }
             return;
@@ -323,6 +328,16 @@ impl TaskManagerApp {
         }
     }
 
+    /// Returns a display string with local identifiers redacted when
+    /// `--redact` / `TM_REDACT=1` is active (used for public screenshots).
+    fn display(&self, value: &str) -> String {
+        if self.redact {
+            redact_text(value)
+        } else {
+            value.to_string()
+        }
+    }
+
     fn summary(&self) -> Summary {
         let snapshot = self.dashboard.snapshot();
         let cpu_history = self
@@ -375,6 +390,13 @@ impl TaskManagerApp {
             visible_count: self.dashboard.visible_count(),
             hostname: snapshot
                 .and_then(|s| s.hostname.clone())
+                .map(|host| {
+                    if self.redact {
+                        "host".to_string()
+                    } else {
+                        host
+                    }
+                })
                 .unwrap_or_else(|| "—".to_string()),
             kernel: snapshot
                 .and_then(|s| s.kernel_version.clone())
@@ -860,6 +882,9 @@ impl TaskManagerApp {
             )
         };
 
+        let user = self.display(&user);
+        let command = self.display(&command);
+
         Some(
             div()
                 .id(("row", index))
@@ -871,7 +896,9 @@ impl TaskManagerApp {
                 .gap_2()
                 .cursor_pointer()
                 .when(selected, |this| this.bg(rgb(C_SURFACE)))
-                .when(!selected, |this| this.hover(|style| style.bg(rgb(C_MANTLE))))
+                .when(!selected, |this| {
+                    this.hover(|style| style.bg(rgb(C_MANTLE)))
+                })
                 .on_click(cx.listener(move |this, _event, window, cx| {
                     this.focus_handle.focus(window, cx);
                     this.handle_command(Command::Select(Some(key)), cx);
@@ -1021,7 +1048,7 @@ impl TaskManagerApp {
                         div()
                             .text_xs()
                             .text_color(rgb(C_SUBTEXT))
-                            .child(process.command.clone()),
+                            .child(self.display(&process.command)),
                     )
                     .child(div().h(px(1.0)).w_full().bg(rgb(C_SURFACE)))
                     .child(section_title("シグナル"))
@@ -1218,7 +1245,7 @@ impl TaskManagerApp {
             .child(right)
     }
 
-    fn kill_dialog(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    fn kill_dialog(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let pending = self.dashboard.pending_kill().cloned()?;
         let (color, label) = match pending.signal {
             Signal::Kill => (C_RED, "強制終了"),
@@ -1228,6 +1255,7 @@ impl TaskManagerApp {
         };
         Some(
             div()
+                .id("kill-overlay")
                 .absolute()
                 .top_0()
                 .left_0()
@@ -1236,6 +1264,7 @@ impl TaskManagerApp {
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x000000A6))
+                .on_click(cx.listener(|_this, _event, _window, _cx| {}))
                 .child(
                     v_flex()
                         .w(px(470.0))
@@ -1268,7 +1297,7 @@ impl TaskManagerApp {
                                 .text_xs()
                                 .text_color(rgb(C_MUTED))
                                 .child(
-                                    "この操作は取り消せません。保存されていないデータは失われる可能性があります。",
+                                    "この操作は取り消せません。Enter でキャンセル、Ctrl+Enter または「実行」ボタンで確定します。",
                                 ),
                         )
                         .child(
@@ -1300,7 +1329,7 @@ impl TaskManagerApp {
         )
     }
 
-    fn help_overlay(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    fn help_overlay(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.show_help {
             return None;
         }
@@ -1314,6 +1343,8 @@ impl TaskManagerApp {
             ("F2", "詳細パネルの表示切替"),
             ("F5", "今すぐ更新"),
             ("F1", "このヘルプ"),
+            ("Enter", "確認ダイアログをキャンセル（安全側）"),
+            ("Ctrl+Enter", "確認ダイアログでシグナルを実行"),
             ("Esc", "絞り込み解除 / ダイアログを閉じる"),
         ];
         let rows: Vec<Div> = shortcuts
@@ -1344,6 +1375,7 @@ impl TaskManagerApp {
             .collect();
         Some(
             div()
+                .id("help-overlay")
                 .absolute()
                 .top_0()
                 .left_0()
@@ -1352,6 +1384,7 @@ impl TaskManagerApp {
                 .items_center()
                 .justify_center()
                 .bg(rgba(0x000000A6))
+                .on_click(cx.listener(|_this, _event, _window, _cx| {}))
                 .child(
                     v_flex()
                         .w(px(520.0))
@@ -1442,6 +1475,22 @@ fn status_color(status: ProcessStatus) -> u32 {
         ProcessStatus::Tracing => C_MAUVE,
         ProcessStatus::Unknown => C_DIM,
     }
+}
+
+/// Replaces the current home directory and user name with generic values.
+fn redact_text(text: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default();
+    let mut out = text.to_string();
+    if !home.is_empty() {
+        out = out.replace(&home, "/home/user");
+    }
+    if !user.is_empty() {
+        out = out.replace(&user, "user");
+    }
+    out
 }
 
 fn now_unix_secs() -> u64 {

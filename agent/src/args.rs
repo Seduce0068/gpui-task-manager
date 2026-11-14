@@ -14,13 +14,14 @@ pub const USAGE: &str = "\
 tm-agent — 読み取り専用のループバック・スナップショットエージェント
 
 使い方:
-  tm-agent [--listen ADDR] [--token TOKEN] [--demo] [--once]
+  tm-agent [--listen ADDR] [--token TOKEN] [--demo] [--once] [--redact]
 
 オプション:
   --listen ADDR   待ち受けアドレス (既定: 127.0.0.1:8787、ループバックのみ)
   --token TOKEN   Bearer トークン (省略時は起動時に生成して stderr に表示)
   --demo          実機ではなく決定的なデモデータを返す
   --once          スナップショットを 1 回だけ stdout に JSON で出して終了
+  --redact        ホスト名・ユーザー名・ホームパスを伏せて返す（公開用スクリーンショット）
   -h, --help      このヘルプを表示
 
 エンドポイント (GET のみ):
@@ -43,6 +44,8 @@ pub struct Config {
     pub demo: bool,
     /// Print one snapshot and exit instead of serving HTTP.
     pub once: bool,
+    /// Redact host name, user names and home paths from the snapshot.
+    pub redact: bool,
     /// Print usage and exit.
     pub help: bool,
 }
@@ -56,6 +59,7 @@ impl Default for Config {
             token: None,
             demo: false,
             once: false,
+            redact: false,
             help: false,
         }
     }
@@ -100,6 +104,10 @@ where
             "--once" => {
                 reject_inline_value(flag, inline_value)?;
                 config.once = true;
+            }
+            "--redact" => {
+                reject_inline_value(flag, inline_value)?;
+                config.redact = true;
             }
             "-h" | "--help" => {
                 reject_inline_value(flag, inline_value)?;
@@ -155,6 +163,7 @@ mod tests {
         assert_eq!(config.token, None);
         assert!(!config.demo);
         assert!(!config.once);
+        assert!(!config.redact);
         assert!(!config.help);
     }
 
@@ -167,12 +176,14 @@ mod tests {
             "secret",
             "--demo",
             "--once",
+            "--redact",
         ])
         .expect("flags");
         assert_eq!(config.listen, "127.0.0.1:18787".parse().expect("addr"));
         assert_eq!(config.token.as_deref(), Some("secret"));
         assert!(config.demo);
         assert!(config.once);
+        assert!(config.redact);
     }
 
     #[test]

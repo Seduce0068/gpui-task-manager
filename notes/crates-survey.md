@@ -141,8 +141,8 @@ serde-wasm-bindgen = "0.6.5"  # 任意（JsValue 直接変換で足りるなら�
 | メモリ | `total_memory/used_memory/available_memory/free_memory/total_swap/used_swap` | total 67.35GB / used 49.04GB / available 18.31GB / swap 68.72GB 中 21.14GB 使用 |
 | ネットワーク | `Networks::new_with_refreshed_list()`, `NetworkData::{total_received,total_transmitted,received,transmitted,total_packets_received,total_packets_transmitted,total_errors_on_received,mac_address,mtu,ip_networks,transmit_link_speed,receive_link_speed,operational_state}` | 8 IF（enp4s0, tailscale0, docker0, lxcbr0, virbr0, lo, br-*, br-*）。enp4s0 は累計 rx 98.1GB / tx 13.7GB |
 | ディスク | `Disks::new_with_refreshed_list()`, `Disk::{name,mount_point,file_system,kind,total_space,available_space,is_removable,is_read_only,usage}` | 12 エントリ。`/` は ext4/SSD 629.7GB 中 100.4GB 空き。overlay/lxcfs の疑似マウント 9 件（total=0）も列挙される |
-| プロセス | `sys.processes()`, `Process::{name,cmd,exe,cwd,user_id,status,start_time,run_time,cpu_usage,memory,virtual_memory,disk_usage,parent,tasks,thread_kind,environ}` | 3,549 プロセス。cmdline/user/status/start_time すべて取得（例: firefox-bin, user=<user>, Sleep, start_time=1794132006, cpu=214.01%） |
-| ユーザー | `Users::new_with_refreshed_list()`, `get_user_by_id(&Uid)` | uid → ユーザー名の解決が可能（例: <user>） |
+| プロセス | `sys.processes()`, `Process::{name,cmd,exe,cwd,user_id,status,start_time,run_time,cpu_usage,memory,virtual_memory,disk_usage,parent,tasks,thread_kind,environ}` | 3,549 プロセス。cmdline/user/status/start_time すべて取得（例: firefox-bin, user=user, Sleep, start_time=1794132006, cpu=214.01%） |
+| ユーザー | `Users::new_with_refreshed_list()`, `get_user_by_id(&Uid)` | uid → ユーザー名の解決が可能（例: user） |
 | シグナル | `Process::{kill, kill_with, kill_and_wait, kill_with_and_wait}`, `Signal` | 自前 `sleep 30` に `kill_with(Signal::Term)` → `Some(true)`、終了 status 15 を確認 |
 | コンテナ | `System::cgroup_limits()` | 未実測（機能は存在。コンテナ内の CPU/メモリ上限取得に使える） |
 | 温度 | `Components::new_with_refreshed_list()`（`component` feature） | 本 PoC では feature を外して未実測 |
@@ -261,7 +261,7 @@ cargo check --target wasm32-unknown-unknown
 環境: Kubuntu 2026.04 / Ryzen 5 3600（6C/12T）/ RAM 64GB / rustc 1.99.1 / sysinfo 0.40.3。実行: `cargo run --release`（`poc-crates/sysinfo-probe`）。
 
 ```text
-   Compiling sysinfo-probe v0.1.0 (/home/<user>/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-probe)
+   Compiling sysinfo-probe v0.1.0 (/home/user/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-probe)
     Finished `release` profile [optimized] target(s) in 0.62s
      Running `target/release/sysinfo-probe`
 == sysinfo probe: crate version 0.40.3 ==
@@ -310,11 +310,11 @@ disk="overlay" mount="/var/lib/docker/rootfs/overlayfs/530f50b2009a67ea73b07074c
 == processes ==
 process_count=3549
 top 5 by cpu:
-pid=6977 name="firefox-bin" user=Some("<user>") status=Sleep start_time=1794132006 run_time=522730 cpu=214.01 mem=4018008064 cmdline="/home/<user>/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
-pid=8545 name="Isolated Web Co" user=Some("<user>") status=Run start_time=1794132011 run_time=522725 cpu=76.43 mem=2690158592 cmdline="/home/<user>/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {08180635-df7a-4c53-90f7-94b9bb463c8d} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/<user>/downloads/firefox/omni.ja -appomni /home/<user>/downloads/firefox/browser/omni.ja -appDir /home/<user>/downloads/firefox/browser 13 tab"
-pid=8577 name="Isolated Web Co" user=Some("<user>") status=Sleep start_time=1794132011 run_time=522725 cpu=72.61 mem=2446483456 cmdline="/home/<user>/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {ebcd3eb9-b28e-4bea-8333-3f3e8e4b22b3} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/<user>/downloads/firefox/omni.ja -appomni /home/<user>/downloads/firefox/browser/omni.ja -appDir /home/<user>/downloads/firefox/browser 16 tab"
-pid=7226 name="TaskCon~ller #0" user=Some("<user>") status=Run start_time=1794132006 run_time=522730 cpu=57.32 mem=4019830784 cmdline="/home/<user>/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
-pid=4012693 name="sysinfo-probe" user=Some("<user>") status=Sleep start_time=1794654731 run_time=5 cpu=57.32 mem=35463168 cmdline="target/release/sysinfo-probe"
+pid=6977 name="firefox-bin" user=Some("user") status=Sleep start_time=1794132006 run_time=522730 cpu=214.01 mem=4018008064 cmdline="/home/user/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
+pid=8545 name="Isolated Web Co" user=Some("user") status=Run start_time=1794132011 run_time=522725 cpu=76.43 mem=2690158592 cmdline="/home/user/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {08180635-df7a-4c53-90f7-94b9bb463c8d} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/user/downloads/firefox/omni.ja -appomni /home/user/downloads/firefox/browser/omni.ja -appDir /home/user/downloads/firefox/browser 13 tab"
+pid=8577 name="Isolated Web Co" user=Some("user") status=Sleep start_time=1794132011 run_time=522725 cpu=72.61 mem=2446483456 cmdline="/home/user/downloads/firefox/firefox-bin -contentproc -isForBrowser -prefsHandle 0:37179 -prefMapHandle 1:304037 -jsInitHandle 2:161360 -parentBuildID 20261102144711 -sandboxReporter 3 -ipcHandle 4 -initialChannelId {ebcd3eb9-b28e-4bea-8333-3f3e8e4b22b3} -parentPid 6977 -crashHelperPid 7054 -crashHelper 5 -crashReporter 6 -greomni /home/user/downloads/firefox/omni.ja -appomni /home/user/downloads/firefox/browser/omni.ja -appDir /home/user/downloads/firefox/browser 16 tab"
+pid=7226 name="TaskCon~ller #0" user=Some("user") status=Run start_time=1794132006 run_time=522730 cpu=57.32 mem=4019830784 cmdline="/home/user/downloads/firefox/firefox --sm-client-id 1031c3692fc2e9000179380566300041380770000"
+pid=4012693 name="sysinfo-probe" user=Some("user") status=Sleep start_time=1794654731 run_time=5 cpu=57.32 mem=35463168 cmdline="target/release/sysinfo-probe"
 field coverage: user=None 33/3549 / cmdline empty 325/3549 / exe=None 756/3549
 
 /proc mount line: proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
@@ -338,6 +338,6 @@ DONE
 ```text
     Checking memchr v2.8.3
     Checking sysinfo v0.40.3
-    Checking sysinfo-wasm-check v0.1.0 (/home/<user>/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-wasm-check)
+    Checking sysinfo-wasm-check v0.1.0 (/home/user/document/deepseek-harness/default-workspace/work/gpui-task-manager/poc-crates/sysinfo-wasm-check)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.53s
 ```

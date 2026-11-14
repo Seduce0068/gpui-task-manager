@@ -278,7 +278,7 @@ impl NativeProbe {
                 let user = process
                     .user_id()
                     .and_then(|uid| self.users.as_ref()?.get_user_by_id(uid))
-                    .map(|user| user.name().to_string())
+                    .map(|user| sanitize_display(user.name(), MAX_NAME_CHARS))
                     .filter(|user| !user.is_empty());
                 let key = ProcessKey::new(pid.as_u32(), process.start_time());
                 let cpu_ms = process.accumulated_cpu_time();

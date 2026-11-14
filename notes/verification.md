@@ -1,0 +1,125 @@
+---
+type: Reference
+title: GPUI Task Manager 検証ログ（2026-11-14）
+description: ネイティブ試作・エージェント・wasmスパイクの Runtime Proof と既知の制限
+tags: [verification, runtime-proof, gpui, linux, wayland, wasm]
+status: draft
+generated: 2026-11-14T21:10:00+09:00
+verified: 2026-11-14T21:10:00+09:00
+---
+
+## 1. 検証環境
+
+| 項目 | 値 |
+|---|---|
+| OS | Kubuntu 2026.04 / KDE Plasma 6 / Wayland（`XDG_SESSION_TYPE=wayland`, `WAYLAND_DISPLAY=wayland-0`） |
+| CPU / RAM / GPU | Ryzen 5 3600（6C/12T）/ 64 GB / GeForce GTX 1660 SUPER |
+| Rust | rustc 1.99.1 / cargo 1.99.1 |
+| 検証日時 | 2026-11-14 20:00–21:10 JST |
+| 作業ディレクトリ | `work/gpui-task-manager` |
+
+## 2. ビルド・静的検証
+
+| コマンド | 結果 |
+|---|---|
+| `cargo fmt --all --check` | 成功（差分なし） |
+| `cargo build -p gpui-task-manager` | 成功（警告 0） |
+| `cargo test --workspace` | **103 passed / 0 failed**（tm-core 47 / tm-viewmodel 13 / tm-platform 9 / tm-agent 33） |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 成功（警告 0） |
+| `cargo audit` | 脆弱性 0。未保守（unmaintained）警告 8 件（`zvariant` 系・`instant`・`paste`・`rustls-pemfile`・`rustybuzz`・`ttf-parser` など、いずれも GPUI 依存由来） |
+| バイナリサイズ（debug） | ネイティブ 166 MB / エージェント 7.0 MB（debuginfo 削減設定済み） |
+
+## 3. ネイティブ UI（実データ）
+
+- 起動: `./target/debug/gpui-task-manager`
+- 結果: Wayland ネイティブウィンドウが起動し、stderr 0 行。
+- 表示内容（スクリーンショット `notes/assets/task-manager-native-wayland.png`、
+  `--redact` でホスト名・ユーザー名・ホームパスをマスク済み）:
+  - ホスト名 `host`（マスク）、kernel `7.0.0-43-generic`、`Linux (Ubuntu 26.04)`
+  - CPU・メモリ・ネットワーク・負荷の各カードが表示される（値はサンプル時点で
+    変動するため固定値を書かない。画像を参照）
+  - プロセス **約 620 件**。実プロセス（systemd, kthreadd, firefox, chrome,
+    zed-editor 等）を表示
+  - 詳細パネル: PID 1（systemd）を選択、ユーザー root、スレッド 1、
+    メモリ表示。**PID 1 のシグナル操作は無効化**されている
+- デモデータ起動: `./target/debug/gpui-task-manager --demo`
+  - 合成プロセス 28 件（個人情報を含まない）
+
+### 3.1 ウィンドウ確認の方法
+
+Wayland ネイティブウィンドウは X11 の `xwininfo` では見えない。当初 KWin の
+`queryWindowInfo` D-Bus を試したが `NoReply` で失敗したため、**KDE Spectacle の
+アクティブウィンドウ撮影**（`spectacle -a -b -n -o <file>`）で表示を確認した。
+ウィンドウタイトルはスクリーンショット上で `GPUI Task Manager`。
+
+## 4. エージェント（読み取り専用 HTTP）
+
+### 4.1 ワンショット出力
+
+```console
+$ cargo run -q -p tm-agent -- --once --demo | head -c 120
+{"schema_version":1,"total_process_count":28,"snapshot":{"sampled_at":...
+$ cargo run -q -p tm-agent -- --once | head -c 120
+{"schema_version":1,"total_process_count":618,"snapshot":{"sampled_at":...
+```
+
+### 4.2 サーバ動作（127.0.0.1:18787、`--token test`）
+
+| リクエスト | 結果 |
+|---|---|
+| `GET /healthz` | `200 {"ok":true,"schema_version":1}` |
+| `GET /api/v1/snapshot`（トークンなし） | `401` |
+| `GET /api/v1/snapshot?token=test`（クエリトークン） | `401`（クエリ文字列のトークンは拒否） |
+| `GET /api/v1/snapshot` + `Host: evil.example` + 正トークン | `403`（DNS リバインディング多層防御） |
+| `GET /api/v1/snapshot?limit=5`（Bearer test） | `200`、`total_process_count=618`、`processes` 5 件、約 137 KB（既定 500 件） |
+| `OPTIONS` + `Origin: http://127.0.0.1:5173` | `Access-Control-Allow-Origin` を反射、`Vary: Origin` |
+| `POST /api/v1/snapshot` | `405` |
+| `--listen 0.0.0.0:18787` | 起動拒否（exit 1、ループバック強制） |
+
+## 5. wasm / ブラウザ（GPUI Web）
+
+`poc-wasm/` のスパイク（詳細: `notes/wasm-spike.md`）:
+
+| 項目 | 結果 |
+|---|---|
+| `cargo check --target wasm32-unknown-unknown` | 成功（stable、`default-features = false`） |
+| `trunk build --release` | 成功（trunk 0.22.1） |
+| ヘッドレス Chrome 157 での描画 | 成功（WebGPU アダプタなし → **WebGL2 / SwiftShader にフォールバック**） |
+| CJK テキスト | `CanvasFontFallback::EmojiAndCjk` で表示成功 |
+| スクロール・クリック・検索入力・1 秒定期更新 | 成功 |
+| HTTP fetch | 成功（`/stats.json` → HTTP 200） |
+| wasm サイズ | 14 MB（gzip 3.6 MB）+ JS 154 KB（wasm-opt 未適用） |
+| 証拠 | `notes/assets/wasm-spike-*.png`、`wasm-spike-evidence-headless-default-release.json` |
+
+### 5.1 ブラウザ版シェル（`web/`）
+
+`task-4` として実装中。結果は `notes/web-shell.md` に追記する。
+
+## 6. 既知の制限・未検証
+
+- Windows / macOS の実機ビルド・実行は未検証。
+- X11 セッションでの表示は未検証。
+- 合成入力によるキーボード E2E は未実施（手動・スクリーンショット確認のみ）。
+- IME による日本語入力は未対応。
+- KWin D-Bus の `queryWindowInfo` は本環境で `NoReply`。ウィンドウ確認は Spectacle で代替。
+- WebGPU の実 GPU 描画、Safari / Firefox、日本語 IME は未検証。
+- エージェントはシリアル処理のため 1 スナップショット約 250 ms。同時リクエストはキューされる。
+- `cargo-deny` は未導入（ライセンス・重複版チェックは今後の CI 課題）。
+- ライセンス/帰属は `NOTICE.md` に記載。
+
+## 7. 再現手順（要約）
+
+```bash
+cd work/gpui-task-manager
+bash scripts/dev-setup.sh          # libxkbcommon-x11 のローカル shim（必要なホストのみ）
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build -p gpui-task-manager
+./target/debug/gpui-task-manager --demo   # 合成データ
+./target/debug/gpui-task-manager          # 実データ（Wayland）
+# エージェント
+cargo run -p tm-agent -- --once --demo
+cargo run -p tm-agent -- --listen 127.0.0.1:18787 --token test
+# wasm スパイク
+cd poc-wasm && trunk build --release
+```

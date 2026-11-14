@@ -605,12 +605,12 @@ async fn fetch_stats(client: std::sync::Arc<dyn HttpClient>) -> (String, String)
 
 fn demo_processes() -> Vec<ProcessRow> {
     let rows = [
-        (128, "gpui-web-spike", "<user>", "WebAssembly レンダラ本体"),
-        (256, "システムモニタ", "<user>", "CPU / メモリ表示"),
+        (128, "gpui-web-spike", "user", "WebAssembly レンダラ本体"),
+        (256, "システムモニタ", "user", "CPU / メモリ表示"),
         (512, "バックグラウンド更新", "system", "1 秒タイマーで再描画"),
-        (768, "検索インデックス", "<user>", "日本語テキストを含む行"),
+        (768, "検索インデックス", "user", "日本語テキストを含む行"),
         (1024, "HTTPクライアント", "system", "FetchHttpClient で stats.json 取得"),
-        (1280, "日本語フォント描画テスト", "<user>", "CJK グリフの表示確認"),
+        (1280, "日本語フォント描画テスト", "user", "CJK グリフの表示確認"),
         (1536, "スクロール検証用ダミー行 1", "system", "リストのスクロール対象"),
         (1792, "スクロール検証用ダミー行 2", "system", "リストのスクロール対象"),
         (2048, "スクロール検証用ダミー行 3", "system", "リストのスクロール対象"),

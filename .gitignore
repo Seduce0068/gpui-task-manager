@@ -1,5 +1,6 @@
 /target
 **/target
+app/native-libs/
 /poc-wasm/dist
 /poc-wasm/target
 /poc-crates/target

@@ -19,7 +19,10 @@ fn main() {
     if handle_cli() {
         return;
     }
-    let demo = std::env::args().any(|argument| argument == "--demo");
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let demo = arguments.iter().any(|argument| argument == "--demo");
+    let redact = arguments.iter().any(|argument| argument == "--redact")
+        || std::env::var("TM_REDACT").is_ok_and(|value| value == "1");
 
     let application = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     application.run(move |cx: &mut App| {
@@ -47,7 +50,7 @@ fn main() {
         };
 
         gpui_kit::open_window(options, cx, move |window, cx| {
-            let view = cx.new(|cx| app::TaskManagerApp::new(cx, demo));
+            let view = cx.new(|cx| app::TaskManagerApp::new(cx, demo, redact));
             view.update(cx, |this, cx| this.start(cx));
             let focus_handle = view.read(cx).focus_handle().clone();
             focus_handle.focus(window, cx);
@@ -77,8 +80,9 @@ fn handle_cli() -> bool {
     {
         println!(
             "gpui-task-manager {}\n\n\
-             使い方: gpui-task-manager [--demo]\n\n\
-             --demo  合成データで起動します（スクリーンショット・ブラウザ比較用）\n\n\
+             使い方: gpui-task-manager [--demo] [--redact]\n\n\
+             --demo    合成データで起動します（スクリーンショット・ブラウザ比較用）\n\
+             --redact  ホスト名・ユーザー名・ホームパスを表示時に伏せます（公開用スクリーンショット）\n\n\
              主なキー: ↑↓ 選択 / Space 一時停止 / Ctrl+F 絞り込み /\n\
              Ctrl+K 選択プロセスの終了 / F2 詳細パネル / F5 更新 / F1 ヘルプ\n\n\
              ライセンス: Apache-2.0",

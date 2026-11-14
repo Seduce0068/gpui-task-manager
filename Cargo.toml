@@ -15,7 +15,6 @@ edition = "2021"
 rust-version = "1.92"
 license = "Apache-2.0"
 authors = ["gpui-task-manager contributors"]
-repository = "https://example.invalid/gpui-task-manager"
 description = "A cross-platform, browser-capable system task manager built with GPUI"
 
 [workspace.dependencies]
