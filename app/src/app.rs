@@ -877,7 +877,7 @@ impl TaskManagerApp {
                 process.key.pid,
                 process.user.clone().unwrap_or_else(|| "—".to_string()),
                 process.status,
-                process.threads.unwrap_or(0),
+                process.threads,
                 self.dashboard.selected_key() == Some(process.key),
             )
         };
@@ -975,7 +975,11 @@ impl TaskManagerApp {
                         .w(px(COL_THREADS))
                         .text_xs()
                         .text_color(rgb(C_MUTED))
-                        .child(threads.to_string()),
+                        .child(
+                            threads
+                                .map(|threads| threads.to_string())
+                                .unwrap_or_else(|| "—".to_string()),
+                        ),
                 )
                 .into_any_element(),
         )

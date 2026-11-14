@@ -59,3 +59,23 @@ pub fn format_clock(unix_secs: u64) -> String {
         seconds_of_day % 60
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_formats_utc_time_of_day() {
+        assert_eq!(format_clock(0), "00:00:00 UTC");
+        assert_eq!(format_clock(3_661), "01:01:01 UTC");
+        assert_eq!(format_clock(86_399), "23:59:59 UTC");
+    }
+
+    #[test]
+    fn usage_colours_follow_thresholds() {
+        assert_eq!(usage_color(0.0), C_GREEN);
+        assert_eq!(usage_color(59.9), C_GREEN);
+        assert_eq!(usage_color(60.0), C_YELLOW);
+        assert_eq!(usage_color(85.0), C_RED);
+    }
+}

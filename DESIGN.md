@@ -518,21 +518,6 @@ URL フラグメントでトークンを渡し、`fetch` の `Authorization: Bea
   1 秒間隔の全件送信を避けるため、`?limit=N`（既定 500、最大 2000）でページングし、
   `total_process_count` を返す。
 
-### ADR-013: ブラウザ UI は gpui 素の div で構成
-
-- 状況: `gpui-kit` / `gpui-component` は stable wasm で `wasm_thread`（nightly 必須）
-  を要求するため使えない。
-- 決定: ブラウザシェルは `gpui-pre` + `gpui-pre-web` の素の要素で構成し、
-  `WebPlatform` を直接構築して CJK フォールバックと HTTP クライアントを設定する。
-- 結果: ネイティブ版と見た目を揃えるため、テーマトークンは小さく重複させる。
-
-### ADR-014: 収集は UI スレッド外・1 本に制限
-
-- 決定: `SystemProbe` を `Arc<Mutex<...>>` に置き、`cx.background_spawn` で
-  サンプリングする。`sampling_in_flight` で多重実行を防ぐ。
-- 理由: sysinfo の tick は 31 ms（本機）で、UI スレッドで実行すると描画が乱れる。
-- 結果: サンプル中の操作は次のティックまで待つが、UI は応答し続ける。
-
 ### ADR-006: unsafe 禁止
 
 - 決定: 全 crate で `#![forbid(unsafe_code)]`。
@@ -576,6 +561,21 @@ URL フラグメントでトークンを渡し、`fetch` の `Authorization: Bea
 - 決定: 更新間隔・ソート・フィルタはセッション内のみ。将来 XDG 設定に保存する。
 - 理由: まず監視と安全な操作の完成度を優先する。
 
+### ADR-013: ブラウザ UI は gpui 素の div で構成
+
+- 状況: `gpui-kit` / `gpui-component` は stable wasm で `wasm_thread`（nightly 必須）
+  を要求するため使えない。
+- 決定: ブラウザシェルは `gpui-pre` + `gpui-pre-web` の素の要素で構成し、
+  `WebPlatform` を直接構築して CJK フォールバックと HTTP クライアントを設定する。
+- 結果: ネイティブ版と見た目を揃えるため、テーマトークンは小さく重複させる。
+
+### ADR-014: 収集は UI スレッド外・1 本に制限
+
+- 決定: `SystemProbe` を `Arc<Mutex<...>>` に置き、`cx.background_spawn` で
+  サンプリングする。`sampling_in_flight` で多重実行を防ぐ。
+- 理由: sysinfo の tick は 31 ms（本機）で、UI スレッドで実行すると描画が乱れる。
+- 結果: サンプル中の操作は次のティックまで待つが、UI は応答し続ける。
+
 ---
 
 ## 14. 既知の制限・未検証
@@ -597,6 +597,12 @@ URL フラグメントでトークンを渡し、`fetch` の `Authorization: Bea
 - エージェントはシリアル処理（1 スナップショット約 250 ms）。同時リクエストは
   キューされる。
 - `cargo-deny` は未導入。ライセンス・重複版の CI ゲートは今後追加する。
+- ネットワーク集計は `lo` を除外する。docker0 / tailscale0 などの仮想 IF は含む。
+- ディスクは `total_space() == 0` の擬似マウントを除外する。
+- スレッド数が取得できないプロセスは「—」と表示する。
+- `tm-agent --once` は既定で先頭 500 件のみを出力する（全件は HTTP の `limit` 指定）。
+- `--redact` はホスト名・ユーザー名・ホームパス・コマンド引数内のホスト名 / tailnet ドメインを
+  置換するが、プロセス名に含まれるゼロ幅文字・同形異義文字までは除去しない。
 
 ---
 

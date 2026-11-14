@@ -90,13 +90,9 @@ wasm-opt 未適用）。
 ## アーキテクチャ
 
 ```text
-tm-core      純粋ドメイン（型・メトリクス・整形・クエリ・ポート）
-   ↑
-tm-viewmodel 画面状態 reducer（Command / Effect、I/O なし）
-   ↑
-app (GPUI native)        web (GPUI wasm + demo/agent)
-   ↑
-tm-platform  sysinfo + rustix（ネイティブ収集・シグナル）
+tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/agent)
+   ^                              ^
+   +──── tm-platform (native) ────+   sysinfo + rustix（ネイティブのみ）
 ```
 
 - **UI にロジックを置かない**: 表示状態は `tm-viewmodel` の reducer が所有し、
@@ -137,10 +133,10 @@ tm-platform  sysinfo + rustix（ネイティブ収集・シグナル）
 
 | 項目 | 結果 |
 |---|---|
-| `cargo test --workspace` | **106 passed / 0 failed**（core 48 / viewmodel 13 / platform 9 / agent 36） |
+| `cargo test --workspace` | **108 passed / 0 failed**（core 48 / viewmodel 13 / platform 9 / agent 36 / app 2） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 成功（警告 0） |
 | `cargo fmt --all --check` | 成功 |
-| ネイティブ起動（Wayland、実データ） | 成功。約 620 プロセス、CPU/メモリ/ネットワーク表示、stderr 0 行（[画像](notes/assets/task-manager-native-wayland.png)、`--redact` でホスト名等をマスク） |
+| ネイティブ起動（Wayland、実データ） | 成功。約 620 プロセス、CPU/メモリ/ネットワーク表示、stderr 0 行（[画像](notes/assets/task-manager-native-wayland.png)、`--redact` でホスト名（コマンド引数内のホスト名・tailnet ドメインを含む）等をマスク） |
 | デモ起動 | 成功（`--demo`、合成データ） |
 | エージェント | `/healthz` 200、トークンなし 401、クエリトークン 401、`limit` 動作、CORS、Host 検証 403、405、ループバック強制を確認 |
 | wasm スパイク | `trunk build --release` 成功、ヘッドレス Chrome で描画・CJK・入力・fetch を確認（WebGL2 フォールバック） |

@@ -20,7 +20,7 @@ tm-agent — 読み取り専用のループバック・スナップショット�
   --listen ADDR   待ち受けアドレス (既定: 127.0.0.1:8787、ループバックのみ)
   --token TOKEN   Bearer トークン (省略時は起動時に生成して stderr に表示)
   --demo          実機ではなく決定的なデモデータを返す
-  --once          スナップショットを 1 回だけ stdout に JSON で出して終了
+  --once          スナップショットを 1 回だけ stdout に JSON で出して終了（先頭 500 件）
   --redact        ホスト名・ユーザー名・ホームパスを伏せて返す（公開用スクリーンショット）
   -h, --help      このヘルプを表示
 
@@ -30,7 +30,7 @@ tm-agent — 読み取り専用のループバック・スナップショット�
                          ?limit=N で返すプロセス数を指定 (既定 500、最大 2000)
 
 認証:
-  Authorization: Bearer <token> または ?token=<token>
+  Authorization: Bearer <token>（クエリ文字列のトークンは拒否）
 ";
 
 /// Parsed command-line configuration.

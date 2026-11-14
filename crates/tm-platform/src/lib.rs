@@ -322,10 +322,18 @@ impl NativeProbe {
             .map(|networks| {
                 networks
                     .iter()
-                    .map(|(name, data)| NetworkInterfaceSnapshot {
-                        name: sanitize_display(&name.to_string_lossy(), MAX_NAME_CHARS),
-                        received_bytes: data.total_received(),
-                        transmitted_bytes: data.total_transmitted(),
+                    .filter_map(|(name, data)| {
+                        let name = sanitize_display(&name.to_string_lossy(), MAX_NAME_CHARS);
+                        // Loopback traffic is not network usage; exclude it so
+                        // the overview rate reflects real interfaces.
+                        if name == "lo" {
+                            return None;
+                        }
+                        Some(NetworkInterfaceSnapshot {
+                            name,
+                            received_bytes: data.total_received(),
+                            transmitted_bytes: data.total_transmitted(),
+                        })
                     })
                     .collect::<Vec<_>>()
             })
@@ -341,6 +349,7 @@ impl NativeProbe {
             .map(|disks| {
                 disks
                     .iter()
+                    .filter(|disk| disk.total_space() > 0)
                     .map(|disk| {
                         let total = disk.total_space();
                         let available = disk.available_space().min(total);
