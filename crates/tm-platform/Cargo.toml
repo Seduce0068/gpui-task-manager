@@ -8,9 +8,7 @@ license.workspace = true
 description = "Native SystemProbe implementation (sysinfo + rustix) for the GPUI task manager"
 
 [dependencies]
-tm-core = { workspace = true, features = ["serde"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
+tm-core = { workspace = true }
 # GPU/component 収集はタスクマネージャーに不要なので default features を絞り、
 # system（CPU/メモリ/プロセス）、disk、network、user だけを使う。
 sysinfo = { version = "=0.40.3", default-features = false, features = [

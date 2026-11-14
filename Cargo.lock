@@ -6410,8 +6410,6 @@ name = "tm-platform"
 version = "0.1.0"
 dependencies = [
  "rustix",
- "serde",
- "serde_json",
  "sysinfo 0.40.3",
  "tm-core",
 ]

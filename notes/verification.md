@@ -24,7 +24,7 @@ verified: 2026-11-14T21:10:00+09:00
 |---|---|
 | `cargo fmt --all --check` | 成功（差分なし） |
 | `cargo build -p gpui-task-manager` | 成功（警告 0） |
-| `cargo test --workspace` | **106 passed / 0 failed**（tm-core 48 / tm-viewmodel 13 / tm-platform 9 / tm-agent 36） |
+| `cargo test --workspace` | **108 passed / 0 failed**（tm-core 48 / tm-viewmodel 13 / tm-platform 9 / tm-agent 36 / app 2） |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 成功（警告 0） |
 | `cargo audit` | 脆弱性 0。未保守（unmaintained）警告 8 件（`zvariant` 系・`instant`・`paste`・`rustls-pemfile`・`rustybuzz`・`ttf-parser` など、いずれも GPUI 依存由来） |
 | バイナリサイズ（debug） | ネイティブ 166 MB / エージェント 7.0 MB（debuginfo 削減設定済み） |
@@ -153,4 +153,16 @@ cd poc-wasm && trunk build --release
 | M8 CI 参照先 | `onoderakeita/workflows@v1` に修正 |
 | minor（Host / timeout / user サニタイズ / bidi / overlay / .gitignore / NOTICE 等） | 主要項目を修正。詳細は `notes/review-2026-11-14.md` とコミット履歴を参照 |
 
-再検証: `bash scripts/check.sh` 成功（fmt / clippy / test 106 件 / wasm check）。
+再検証: `bash scripts/check.sh` 成功（fmt / clippy / test 108 件 / wasm check）。
+
+### 追加対応（レビュー残余）
+
+- `--redact` がコマンド引数内のホスト名・tailnet ドメイン（切り詰められた
+  `https://host.tailXXXX.t…` を含む）も置換するよう修正。実データで
+  `onoderakeita` / `tailb706b0` / `/home/<user>` / ユーザー名が 0 件であることを確認。
+- `tm-agent` の USAGE から `?token=` を削除（実装は拒否）。
+- `app/native-libs/` を Git 管理から除外（絶対パス symlink のため）。
+- `tm-platform` の未使用 serde 依存を削除。
+- ネットワーク集計から `lo`、ディスクから `total=0` の擬似マウントを除外。
+- スレッド数不明は「—」表示。`format_clock` / `usage_color` の単体テストを追加。
+- ADR の番号順を修正。

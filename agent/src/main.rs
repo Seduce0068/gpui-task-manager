@@ -346,6 +346,7 @@ fn snapshot_response(
 /// Used by `--redact` so screenshots and JSON evidence can be published without
 /// exposing the host name, user names or home directory layout.
 fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot) {
+    let original_hostname = snapshot.hostname.clone().unwrap_or_default();
     if snapshot.hostname.is_some() {
         snapshot.hostname = Some("host".to_string());
     }
@@ -353,6 +354,15 @@ fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot) {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("LOGNAME"))
         .unwrap_or_default();
+    // Host names also appear inside command lines (for example OIDC issuer
+    // URLs, `--trusted-host` flags or avahi's advertised name). Replace the
+    // full host name, its first label and any `*.ts.net` style tailnet domain
+    // so `--redact` really removes the machine identity.
+    let short_host = original_hostname
+        .split(['.', '-'])
+        .next()
+        .unwrap_or("")
+        .to_string();
     let redact_text = |value: &str| {
         let mut out = value.to_string();
         if !home.is_empty() {
@@ -361,7 +371,15 @@ fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot) {
         if !user.is_empty() {
             out = out.replace(&user, "user");
         }
-        out
+        if !original_hostname.is_empty() {
+            out = out.replace(&original_hostname, "host");
+        }
+        if short_host.len() >= 3 {
+            out = out.replace(&short_host, "host");
+        }
+        out = redact_tailnet_domains(&out);
+        out = redact_host_subdomains(&out);
+        redact_tailnet_tokens(&out)
     };
     for process in &mut snapshot.processes {
         if process.user.is_some() {
@@ -370,6 +388,74 @@ fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot) {
         process.command = redact_text(&process.command);
         process.name = redact_text(&process.name);
     }
+}
+
+/// Replaces `host.tailXXXX.ts.net` style domains with `host`.
+///
+/// Commands are truncated to 240 characters before they reach the agent, so a
+/// full `.ts.net` suffix may be missing; [`redact_host_subdomains`] and
+/// [`redact_tailnet_tokens`] cover those fragments as well.
+fn redact_tailnet_domains(value: &str) -> String {
+    const SUFFIX: &str = ".ts.net";
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(position) = rest.find(SUFFIX) {
+        let before = &rest[..position];
+        let start = before
+            .rfind(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-'))
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        out.push_str(&before[..start]);
+        out.push_str("host");
+        rest = &rest[position + SUFFIX.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Replaces `host.<tailnet-id>` style suffixes with `host`.
+///
+/// This catches truncated commands such as `https://host.tail1234.t…` where the
+/// `.ts.net` suffix was cut off by the 240-character command limit.
+fn redact_host_subdomains(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(position) = rest.find("host.") {
+        out.push_str(&rest[..position]);
+        out.push_str("host");
+        let suffix = &rest[position + "host.".len()..];
+        let consumed = suffix
+            .char_indices()
+            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '.'))
+            .map(|(index, _)| index)
+            .unwrap_or(suffix.len());
+        rest = &suffix[consumed..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Replaces bare `tail` + hex identifiers (tailnet IDs) with `tailnet`.
+fn redact_tailnet_tokens(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(position) = rest.find("tail") {
+        out.push_str(&rest[..position]);
+        let candidate = &rest[position + "tail".len()..];
+        let hex_len = candidate
+            .chars()
+            .take_while(|ch| ch.is_ascii_hexdigit())
+            .count();
+        if hex_len >= 6 {
+            out.push_str("tailnet");
+            rest = &candidate[hex_len..];
+        } else {
+            out.push_str("tail");
+            rest = candidate;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Parses `?limit=`: default [`DEFAULT_PROCESS_LIMIT`], clamped to
@@ -709,14 +795,25 @@ mod tests {
         let home = std::env::var("HOME").unwrap_or_else(|_| "/home/alice".to_string());
         let user = std::env::var("USER").unwrap_or_else(|_| "alice".to_string());
         let mut snapshot = tm_core::demo::demo_snapshot(0);
-        snapshot.hostname = Some("my-secret-host".to_string());
+        snapshot.hostname = Some("my-host".to_string());
         snapshot.processes[0].user = Some(user.clone());
-        snapshot.processes[0].command = format!("{home}/private/app --flag");
+        snapshot.processes[0].command = format!(
+            "{home}/private/app --issuer=https://my-host.tail1234.ts.net:8443 --host=my-host"
+        );
         redact_snapshot(&mut snapshot);
         assert_eq!(snapshot.hostname.as_deref(), Some("host"));
         assert_eq!(snapshot.processes[0].user.as_deref(), Some("user"));
         assert!(!snapshot.processes[0].command.contains(&home));
         assert!(!snapshot.processes[0].command.contains(&user));
+        assert!(!snapshot.processes[0].command.contains("my-host"));
+        assert!(!snapshot.processes[0].command.contains("tail1234"));
+        assert!(!snapshot.processes[0].command.contains(".ts.net"));
+        // Truncated commands (240 chars) can lose the `.ts.net` suffix.
+        snapshot.processes[0].command =
+            "app --url=https://host.tail1234.t… --id=tail1234abcd".to_string();
+        redact_snapshot(&mut snapshot);
+        assert!(!snapshot.processes[0].command.contains("tail1234"));
+        assert!(snapshot.processes[0].command.contains("host"));
     }
 
     #[test]
