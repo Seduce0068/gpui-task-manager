@@ -97,8 +97,8 @@ status: current
 
 - [x] R1S-OPS-13 web supply-chain とドキュメントを baseline-unreviewed 方針へ統一
 
-- [ ] R1-I06B フィルタプリセット / 選択プロセス スパークラインを shell.rs へ配線
-- [ ] R1-I10B 電源・サンプリング・cgroup を SystemSnapshot / UI へ接続
+- [x] R1-I06B プリセット / 選択プロセス スパークラインを Web UI へ配線（DOM proof は末尾追加のみ）
+- [x] R1-I10B 電源・サンプリング・cgroup を SystemSnapshot / 両 shell へ接続
 
 ### 優先度: 低
 
