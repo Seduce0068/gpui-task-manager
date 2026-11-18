@@ -357,6 +357,19 @@ pub struct SystemSnapshot {
     /// Hardware component temperatures, when the platform reports them.
     #[cfg_attr(feature = "serde", serde(default))]
     pub components: Vec<ComponentSnapshot>,
+    /// Aggregate power source and enumerated batteries (R1-I10).
+    ///
+    /// `serde(default)` keeps the wire compatible with agents that predate this
+    /// field: an older snapshot deserialises to an honest `Unknown` source with
+    /// no batteries, never to a fabricated AC/battery claim.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub power: PowerSnapshot,
+    /// Cadence recommendation selected for this sample (R1-I11).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sampling: SamplingPlan,
+    /// Processes grouped by normalised cgroup label (R1-I12).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cgroups: Vec<CgroupGroup>,
     /// PID of the application itself, used to protect it from being killed.
     pub self_pid: Option<u32>,
 }
@@ -383,12 +396,11 @@ impl SystemSnapshot {
 
 // --- R1-I10 / R1-I11 / R1-I12 -------------------------------------------------
 //
-// The three data families below are deliberately *additive*: none of the
-// existing snapshot structs changes shape, so the native probe, the demo probe,
-// the agent wire format and every shell keep compiling unchanged. Embedding
-// these values into `SystemSnapshot` is a separate migration step (see the task
-// report): it requires `serde(default)` on the new fields, updates to the demo /
-// export constructors and a redaction pass before any UI can display them.
+// The three data families below are additive: `SystemSnapshot` gained `power`,
+// `sampling` and `cgroups` fields with `serde(default)`, so older wire snapshots
+// still deserialise. Every producer (native probe, demo probe), the redact /
+// sanitize passes and the JSON exporter register the new fields, and both shells
+// display them without changing any pre-existing wire, DOM or redact contract.
 
 /// Aggregate power source reported by the platform (R1-I10).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -597,6 +609,16 @@ impl SamplingPlan {
     /// The recommended delay as a `Duration`.
     pub fn duration(self) -> std::time::Duration {
         std::time::Duration::from_millis(self.interval_ms)
+    }
+
+    /// Applies this plan as a *floor* on a user-configured refresh interval.
+    ///
+    /// A fast interactive plan leaves the configured cadence untouched (the
+    /// default 1 s keeps its exact behaviour), while a battery / saver /
+    /// background plan slows a too-fast setting down to the recommended delay.
+    /// A deliberately slower user setting is always respected.
+    pub fn effective_interval(self, configured: std::time::Duration) -> std::time::Duration {
+        configured.max(self.duration())
     }
 }
 
@@ -1120,6 +1142,60 @@ mod tests {
         assert!(
             groups.is_empty(),
             "an unreadable cgroup must not create a group"
+        );
+    }
+
+    // --- R1-I10 / R1-I11 / R1-I12: snapshot integration -----------------------
+
+    #[test]
+    fn default_snapshot_carries_honest_power_and_empty_groups() {
+        let snapshot = SystemSnapshot::default();
+        assert_eq!(snapshot.power.source, PowerSource::Unknown);
+        assert!(snapshot.power.batteries.is_empty());
+        assert_eq!(
+            snapshot.sampling,
+            SamplingPlan::default(),
+            "a snapshot without power data must not throttle"
+        );
+        assert!(snapshot.cgroups.is_empty());
+    }
+
+    #[test]
+    fn sampling_plan_is_a_floor_not_an_accelerator() {
+        let configured = std::time::Duration::from_millis(1_000);
+        // Interactive: the existing 1 s cadence is byte-for-byte unchanged.
+        assert_eq!(
+            SamplingPlan {
+                interval_ms: INTERACTIVE_INTERVAL_MS,
+                profile: SamplingProfile::Interactive,
+            }
+            .effective_interval(configured),
+            configured
+        );
+        // Battery and background plans slow a too-fast setting down.
+        for (interval_ms, profile) in [
+            (BATTERY_INTERVAL_MS, SamplingProfile::Battery),
+            (BATTERY_SAVER_INTERVAL_MS, SamplingProfile::BatterySaver),
+            (BACKGROUND_INTERVAL_MS, SamplingProfile::Background),
+        ] {
+            assert_eq!(
+                SamplingPlan {
+                    interval_ms,
+                    profile,
+                }
+                .effective_interval(configured),
+                std::time::Duration::from_millis(interval_ms)
+            );
+        }
+        // A deliberately slower user setting is never sped up.
+        let slow = std::time::Duration::from_secs(10);
+        assert_eq!(
+            SamplingPlan {
+                interval_ms: BATTERY_INTERVAL_MS,
+                profile: SamplingProfile::Battery,
+            }
+            .effective_interval(slow),
+            slow
         );
     }
 }

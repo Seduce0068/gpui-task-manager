@@ -231,6 +231,10 @@ impl NativeProbe {
     /// sample.
     fn build_snapshot(&self, elapsed_ms: u64) -> (SystemSnapshot, HashMap<ProcessKey, u64>) {
         let (processes, next_cpu_ms) = self.process_snapshots(elapsed_ms);
+        // One power read feeds both the snapshot and its sampling plan: two
+        // sysfs reads could straddle a state change and disagree.
+        let power = self.power_snapshot();
+        let sampling = recommended_sampling_plan(&power, WindowVisibility::Visible);
         let snapshot = SystemSnapshot {
             sampled_at: now_millis(),
             hostname: self.hostname.clone(),
@@ -242,6 +246,11 @@ impl NativeProbe {
             network: self.network_snapshot(),
             disks: self.disk_snapshots(),
             components: self.component_snapshots(),
+            power,
+            sampling,
+            // Membership collection only reads /proc: no sysinfo refresh, so
+            // the one-row-per-process and threads contracts stay intact.
+            cgroups: group_by_cgroup(&self.cgroup_memberships()),
             self_pid: Some(std::process::id()),
         };
         (snapshot, next_cpu_ms)
@@ -472,9 +481,9 @@ impl NativeProbe {
     /// Chooses the sampling interval for the current power state (R1-I11).
     ///
     /// The shell supplies the window visibility it observes; the policy itself
-    /// is the pure [`recommended_sampling_plan`] function in `tm-core`, so the
-    /// same answer is available to demo and agent-backed probes until this data
-    /// is embedded in `SystemSnapshot` (see the migration report).
+    /// is the pure [`recommended_sampling_plan`] function in `tm-core`. Samples
+    /// embed the visible-window plan; a shell that observes a hidden window can
+    /// ask for that plan explicitly here.
     pub fn sampling_plan(&self, visibility: WindowVisibility) -> SamplingPlan {
         recommended_sampling_plan(&self.power_snapshot(), visibility)
     }
@@ -1700,6 +1709,51 @@ mod tests {
         if power.source == PowerSource::Unknown {
             assert!(power.batteries.is_empty());
         }
+    }
+
+    #[test]
+    fn build_snapshot_embeds_power_sampling_and_cgroups() {
+        use tm_core::model::{SamplingProfile, LOW_BATTERY_PERCENT};
+
+        let mut probe = NativeProbe::new().expect("native probe");
+        // Warm up once so CPU deltas are meaningful, then inspect the snapshot
+        // that the actual sampling path produces.
+        let _ = probe.sample_native().expect("warm-up sample");
+        let snapshot = probe.sample_native().expect("sample");
+
+        assert_eq!(
+            snapshot.sampling,
+            recommended_sampling_plan(&snapshot.power, WindowVisibility::Visible),
+            "the embedded plan must be derived from the same power reading"
+        );
+        let expected_profile = if snapshot.power.on_battery() {
+            if snapshot
+                .power
+                .min_capacity_percent()
+                .is_some_and(|percent| percent <= LOW_BATTERY_PERCENT)
+            {
+                SamplingProfile::BatterySaver
+            } else {
+                SamplingProfile::Battery
+            }
+        } else {
+            SamplingProfile::Interactive
+        };
+        assert_eq!(snapshot.sampling.profile, expected_profile);
+        // A stable, deduplicated grouping must not invent empty labels.
+        for group in &snapshot.cgroups {
+            assert!(!group.label.is_empty());
+            assert!(!group.members.is_empty());
+            let mut sorted = group.members.clone();
+            sorted.sort_unstable();
+            sorted.dedup();
+            assert_eq!(group.members, sorted, "members must be sorted and unique");
+        }
+        #[cfg(target_os = "linux")]
+        assert!(
+            !snapshot.cgroups.is_empty(),
+            "the Linux probe must see its own cgroup"
+        );
     }
 
     #[test]
