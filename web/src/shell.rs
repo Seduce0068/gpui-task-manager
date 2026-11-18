@@ -20,8 +20,9 @@ use std::time::Duration;
 use gpui::accesskit::{Live, Node, Role, Toggled};
 use gpui::{
     AnyElement, Bounds, Context, Div, ElementInputHandler, EntityInputHandler, FocusHandle,
-    KeyDownEvent, Pixels, Render, ScrollStrategy, Stateful, TextInputConfiguration, UTF16Selection,
-    UniformListScrollHandle, Window, canvas, div, prelude::*, px, rgb, uniform_list,
+    KeyDownEvent, MouseButton, Pixels, Render, ScrollStrategy, Stateful, TextInputConfiguration,
+    UTF16Selection, UniformListScrollHandle, Window, canvas, div, prelude::*, px, rgb,
+    uniform_list,
 };
 use tm_core::demo::DemoProbe;
 use tm_core::export::{snapshot_to_csv, snapshot_to_json};
@@ -29,7 +30,7 @@ use tm_core::format;
 use tm_core::port::Section;
 use tm_core::redact::RedactionIdentifiers;
 use tm_core::{
-    PlatformInfo, ProcessSnapshot, ProcessStatus, SortDirection, SortKey, SystemProbe,
+    PlatformInfo, ProcessKey, ProcessSnapshot, ProcessStatus, SortDirection, SortKey, SystemProbe,
     SystemSnapshot,
 };
 use tm_viewmodel::{
@@ -39,7 +40,7 @@ use tm_viewmodel::{
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use crate::agent::{AgentClient, AgentConfig};
+use crate::agent::{AgentClient, AgentConfig, onboarding_steps};
 use crate::settings::{INTERVAL_PRESETS_MS, interval_label};
 use crate::theme::*;
 use crate::widgets::{
@@ -131,6 +132,40 @@ impl ExportFormat {
     }
 }
 
+/// Fixed value written to the DOM proof's `menu=` field (R1-I19).
+///
+/// Never carries a process name, command, hostname or agent token, so adding
+/// this field cannot break the redaction contract or the `key=value;` grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuProof {
+    None,
+    Open,
+    Select,
+    CopyPid,
+}
+
+impl MenuProof {
+    fn proof_value(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Open => "open",
+            Self::Select => "select",
+            Self::CopyPid => "copy_pid",
+        }
+    }
+}
+
+/// State of the row context menu.
+///
+/// Only the numeric process identity is kept. Any text shown in the menu is
+/// either fixed UI copy or the PID itself; agent-supplied strings are never
+/// stored here or mirrored into the DOM proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RowMenu {
+    key: ProcessKey,
+    index: usize,
+}
+
 /// How the shell gets its data.
 enum DataSource {
     /// Deterministic synthetic data generated in the browser (`tm-core`).
@@ -166,6 +201,10 @@ pub struct TaskManagerApp {
     /// 直近のエクスポート形式。DOM フックの `export=` フィールドにのみ使い、
     /// スナップショット本文やトークンは保持しない。
     last_export: Option<ExportFormat>,
+    /// 行コンテキストメニューの状態（R1-I19）。PID と行番号だけを保持する。
+    row_menu: Option<RowMenu>,
+    /// 直近のメニュー操作。DOM フックの `menu=` にのみ使う固定値。
+    menu_proof: MenuProof,
 }
 
 impl TaskManagerApp {
@@ -214,6 +253,8 @@ impl TaskManagerApp {
             stale: false,
             ticks: 0,
             last_export: None,
+            row_menu: None,
+            menu_proof: MenuProof::None,
         };
         app.restore_settings();
         app.spawn_sampler(cx);
@@ -460,6 +501,15 @@ impl TaskManagerApp {
 
     /// Applies a user intention and executes the effects the shell supports.
     fn handle_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        // 行を選択したらコンテキストメニューを閉じる。右クリックで開いた直後は
+        // Select を発行しないので、開いた瞬間に閉じることはない（R1-I19）。
+        if matches!(&command, Command::Select(_)) {
+            self.row_menu = None;
+            if self.menu_proof == MenuProof::Open {
+                self.menu_proof = MenuProof::Select;
+            }
+            self.sync_proof_dom();
+        }
         // 表示設定の変更だけを永続化する（Tick や操作では書き込まない）。
         let persist = matches!(
             &command,
@@ -505,9 +555,16 @@ impl TaskManagerApp {
             return;
         }
         match keystroke.key.to_lowercase().as_str() {
-            // Esc: 絞り込みを解除する（IME 変換中なら変換ごと破棄する）。
+            // Esc: まず行メニューを閉じ、無ければ絞り込みを解除する
+            // （IME 変換中なら変換ごと破棄する）。
             "escape" => {
-                self.clear_filter(cx);
+                if self.row_menu.take().is_some() {
+                    self.menu_proof = MenuProof::None;
+                    self.sync_proof_dom();
+                    cx.notify();
+                } else {
+                    self.clear_filter(cx);
+                }
                 cx.stop_propagation();
             }
             // Enter: IME の確定はブラウザ側が行う。一覧を閉じるモーダルは無いので
@@ -545,6 +602,96 @@ impl TaskManagerApp {
     fn clear_filter(&mut self, cx: &mut Context<Self>) {
         self.filter_input.clear();
         self.handle_command(Command::ClearFilter, cx);
+    }
+
+    /// 行メニューを開く。PID と行番号以外の情報は保持しない（R1-I19）。
+    fn open_row_menu(&mut self, key: ProcessKey, index: usize, cx: &mut Context<Self>) {
+        self.row_menu = Some(RowMenu { key, index });
+        self.menu_proof = MenuProof::Open;
+        self.sync_proof_dom();
+        cx.notify();
+    }
+
+    /// 行コンテキストメニュー。絶対配置のため既存レイアウト座標を変更しない。
+    fn row_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.row_menu?;
+        let pid = menu.key.pid;
+        Some(
+            div()
+                .id("row-context-menu")
+                .role(Role::Menu)
+                .aria_label(format!("行 {} (PID {}) のメニュー", menu.index + 1, pid))
+                .absolute()
+                .top_0()
+                .left_0()
+                .mt(px(160.0))
+                .ml(px(20.0))
+                .w(px(220.0))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(palette().surface))
+                .bg(rgb(palette().mantle))
+                .child(self.menu_item(
+                    "menu-select",
+                    "行を選択",
+                    "行を選択".to_string(),
+                    move |this, cx| this.handle_command(Command::Select(Some(menu.key)), cx),
+                    cx,
+                ))
+                .child(self.menu_item(
+                    "menu-copy-pid",
+                    "PID をコピー",
+                    format!("PID {pid} をコピー"),
+                    move |this, cx| {
+                        this.row_menu = None;
+                        this.menu_proof = MenuProof::CopyPid;
+                        this.dashboard.set_status(row_menu_pid_status(pid), false);
+                        this.sync_proof_dom();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(self.menu_item(
+                    "menu-close",
+                    "閉じる",
+                    "メニューを閉じる".to_string(),
+                    move |this, cx| {
+                        this.row_menu = None;
+                        this.menu_proof = MenuProof::None;
+                        this.sync_proof_dom();
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    /// One accessible menu item with a fixed label and no agent-supplied text.
+    fn menu_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        aria_label: String,
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .role(Role::MenuItem)
+            .aria_label(aria_label)
+            .text_sm()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(palette().surface)))
+            .on_click(cx.listener(move |this, _event, _window, cx| action(this, cx)))
+            .child(label)
     }
 
     /// [`EntityInputHandler`] からの編集結果を表示と Dashboard に反映する。
@@ -1597,6 +1744,13 @@ impl TaskManagerApp {
                         this.handle_command(Command::Select(Some(key)), cx);
                     }
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _event, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.open_row_menu(key, index, cx);
+                    }),
+                )
                 .child(
                     div()
                         .w(px(COL_NAME))
@@ -1709,6 +1863,11 @@ impl TaskManagerApp {
                     .child("行をクリックすると詳細を表示します"),
             ),
         };
+        // 初回オンボーディングはデモモード（?agent= 未指定）のときだけ詳細
+        // パネル末尾に出す。固定文言のみで既存の DOM 座標・a11y は不変。
+        if matches!(&self.source, DataSource::Demo(_)) {
+            content = content.child(onboarding_card());
+        }
         content = content.child(
             section_title("センサー / 温度")
                 .id("details-sensors-title")
@@ -2056,6 +2215,12 @@ impl TaskManagerApp {
         let proof = proof_with_interval(&proof, interval_ms);
         let proof = proof_with_export(&proof, self.last_export);
         let proof = proof_with_reconnect(&proof, self.reconnect_required);
+        let menu = if self.row_menu.is_some() {
+            MenuProof::Open
+        } else {
+            self.menu_proof
+        };
+        let proof = proof_with_menu(&proof, menu);
         document.set_title(&format!(
             "GPUI タスクマネージャー (Web) | mode={mode} tick={} rows={rows} selected={selected} filter={filter}",
             self.ticks
@@ -2255,6 +2420,7 @@ impl Render for TaskManagerApp {
         let toolbar = self.toolbar(focused, cx);
         let main_area = self.main_area(cx);
         let status_bar = self.status_bar();
+        let row_menu = self.row_context_menu(cx);
 
         // IME ミラー（隠し textarea）からの composition / input をこのビューへ
         // 届けるための登録。GPUI の作法では paint 中に `Window::handle_input` を
@@ -2296,6 +2462,7 @@ impl Render for TaskManagerApp {
             .child(toolbar)
             .child(main_area)
             .child(status_bar)
+            .children(row_menu)
             .child(input_registration)
     }
 }
@@ -2448,6 +2615,48 @@ fn proof_with_export(proof: &str, last_export: Option<ExportFormat>) -> String {
 #[cfg(any(target_family = "wasm", test))]
 fn proof_with_reconnect(proof: &str, required: bool) -> String {
     format!("{proof}reconnect={};", u8::from(required))
+}
+
+/// Appends the row-context-menu state to the DOM proof string.
+///
+/// Additive only: the value is one of four fixed identifiers (never a process
+/// name, command or token), so every pre-existing `key=value;` pair stays
+/// byte-for-byte identical and the headless-Chrome parser keeps working.
+#[cfg(any(target_family = "wasm", test))]
+fn proof_with_menu(proof: &str, menu: MenuProof) -> String {
+    format!("{proof}menu={};", menu.proof_value())
+}
+
+/// Status announced after the row menu's PID action. No clipboard write is
+/// attempted in the browser (read-only shell); the numeric PID is the only
+/// agent-derived value and it cannot carry separators or control characters.
+fn row_menu_pid_status(pid: u32) -> String {
+    format!("PID {pid} を選択しました（ブラウザ版はクリップボードへ書き込みません）")
+}
+
+/// First-run connection checklist shown in demo mode (R1-I16).
+///
+/// The strings come from the redaction-safe constants in `crate::agent`; no
+/// hostname, token or agent text is ever interpolated here.
+fn onboarding_card() -> Stateful<Div> {
+    v_flex()
+        .id("onboarding-card")
+        .role(Role::Group)
+        .aria_label("初回接続ガイド")
+        .gap_1()
+        .child(
+            section_title("初回接続ガイド")
+                .id("onboarding-title")
+                .role(Role::Heading)
+                .aria_level(2),
+        )
+        .children(onboarding_steps().iter().enumerate().map(|(index, step)| {
+            div()
+                .id(("onboarding-step", index))
+                .text_xs()
+                .text_color(rgb(palette().subtext))
+                .child(*step)
+        }))
 }
 
 /// Identifiers handed to the pure exporters.
@@ -2995,5 +3204,45 @@ mod tests {
         assert!(capable.supports(Section::Network));
         assert!(capable.supports(Section::Disks));
         assert!(capable.supports(Section::ProcessControl));
+    }
+
+    // --------------------------------------------------------- R1-I16 / I19
+
+    #[test]
+    fn proof_with_menu_keeps_legacy_hook_bytes() {
+        let legacy = "mode=demo;tick=7;rows=3;theme=dark;";
+        for (menu, value) in [
+            (MenuProof::None, "none"),
+            (MenuProof::Open, "open"),
+            (MenuProof::Select, "select"),
+            (MenuProof::CopyPid, "copy_pid"),
+        ] {
+            let proof = proof_with_menu(legacy, menu);
+            assert_eq!(proof, format!("{legacy}menu={value};"));
+            assert!(proof.starts_with(legacy));
+            assert_eq!(proof.matches("menu=").count(), 1);
+        }
+    }
+
+    #[test]
+    fn row_menu_status_is_redaction_and_dom_safe() {
+        let status = row_menu_pid_status(4242);
+        assert!(status.contains("4242"));
+        // Numeric PID only: no path, separator, token or agent-supplied text.
+        assert!(!status.contains(';'));
+        assert!(!status.contains('\n'));
+        assert!(!status.contains('/'));
+        assert!(!status.contains("token"));
+    }
+
+    #[test]
+    fn onboarding_checklist_is_fixed_and_hook_safe() {
+        let steps = onboarding_steps();
+        assert_eq!(steps.len(), 4);
+        for step in steps {
+            assert!(!step.contains(';'), "{step}");
+            assert!(!step.contains('\n'), "{step}");
+            assert!(!step.contains("secret"), "{step}");
+        }
     }
 }
