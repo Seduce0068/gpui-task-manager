@@ -34,8 +34,8 @@ use tm_core::{
     SystemSnapshot,
 };
 use tm_viewmodel::{
-    Command, DEFAULT_REFRESH_INTERVAL, Dashboard, EditOutcome, Effect, FilterInput,
-    MAX_REFRESH_INTERVAL, MIN_REFRESH_INTERVAL, StatusMessage,
+    Command, DEFAULT_REFRESH_INTERVAL, Dashboard, EditOutcome, Effect, FILTER_PRESETS, FilterInput,
+    FilterPresetId, MAX_REFRESH_INTERVAL, MIN_REFRESH_INTERVAL, StatusMessage,
 };
 #[cfg(target_family = "wasm")]
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -44,8 +44,9 @@ use crate::agent::{AgentClient, AgentConfig, onboarding_steps};
 use crate::settings::{INTERVAL_PRESETS_MS, interval_label};
 use crate::theme::*;
 use crate::widgets::{
-    accessible_metric_bar, accessible_pill, card, h_flex, kv, section_title, sparkline,
-    temperature_gauge, temperature_severity, trend_badge, usage_severity, v_flex,
+    accessible_metric_bar, accessible_pill, card, filter_preset_chip, h_flex, kv,
+    process_sparkline, process_sparkline_value_text, section_title, sparkline, temperature_gauge,
+    temperature_severity, trend_badge, usage_severity, v_flex,
 };
 
 const FONT_SANS: &str = "IBM Plex Sans";
@@ -71,11 +72,20 @@ const COL_USER: f32 = 96.0;
 const COL_STATUS: f32 = 74.0;
 const COL_THREADS: f32 = 64.0;
 const DETAILS_WIDTH: f32 = 320.0;
+/// 絞り込み欄の固定幅。CDP 検証のフォールバック座標（ROOT_PAD + 170）が
+/// この中に収まる前提なので、プリセット行を追加しても変更しない。
+const FILTER_BOX_WIDTH: f32 = 340.0;
 
 /// Screen-reader-only status node mirrored into the DOM on wasm. The canvas
 /// itself carries no semantics, so this is the browser-side `aria-live`
 /// counterpart of the AccessKit status node in `status_bar()`.
 const A11Y_LIVE_DOM_ID: &str = "tm-web-a11y-live";
+
+/// 詳細パネルの選択プロセス CPU スパークラインの ElementId。`process_sparkline`
+/// はフレーム内で一意な id を要求するため、固定値をここで共有する。
+const PROCESS_CPU_SPARKLINE_ID: &str = "process-cpu-sparkline";
+/// ツールバー中央のプリセット行（AccessibilityKit の Group 名も固定）。
+const FILTER_PRESETS_GROUP_ID: &str = "filter-presets";
 
 /// 既存の読み取り専用マーカーに使われている固定文言。headless 検証と aria の
 /// 回帰を避けるため、`supports_process_control` の判定を追加しても変更しない。
@@ -311,12 +321,14 @@ impl TaskManagerApp {
                 }
                 // Read *after* the sample so the newest applied interval (preset
                 // click or persisted settings) decides the next wait. Never
-                // freeze the cadence at startup.
-                let interval =
-                    match this.update(cx, |app, _| sampler_wait(app.dashboard.interval())) {
-                        Ok(interval) => interval,
-                        Err(_) => break,
-                    };
+                // freeze the cadence at startup. `effective_interval` also
+                // applies the adaptive power plan as a floor (R1-I11).
+                let interval = match this.update(cx, |app, _| {
+                    sampler_wait(app.dashboard.effective_interval())
+                }) {
+                    Ok(interval) => interval,
+                    Err(_) => break,
+                };
                 cx.background_executor().timer(interval).await;
             }
         })
@@ -602,6 +614,16 @@ impl TaskManagerApp {
     fn clear_filter(&mut self, cx: &mut Context<Self>) {
         self.filter_input.clear();
         self.handle_command(Command::ClearFilter, cx);
+    }
+
+    /// 組み込みフィルタプリセットを適用する（R1-I06）。
+    ///
+    /// すべてのプリセットは `filter.text` が空なので、IME ミラーの表示テキストも
+    /// 同時にクリアしないと「欄には前の検索語が残っているのに一覧はプリセット」
+    /// という不一致になる。`ClearFilter` と同じ手順を踏むこと。
+    fn apply_filter_preset(&mut self, id: FilterPresetId, cx: &mut Context<Self>) {
+        self.filter_input.clear();
+        self.handle_command(Command::ApplyFilterPreset(id), cx);
     }
 
     /// 行メニューを開く。PID と行番号以外の情報は保持しない（R1-I19）。
@@ -1215,6 +1237,40 @@ impl TaskManagerApp {
 
     // --------------------------------------------------------------- toolbar
 
+    /// フィルタ行の中央に置くプリセットチップ列（R1-I06）。
+    ///
+    /// GPUI の要素 id は `(固定名, 添字)` でフレーム内一意にする。チップ自体は
+    /// `filter_preset_chip` が描画し、ここでは active 状態の判定とクリックの
+    /// `Command::ApplyFilterPreset` 発行だけを担当する。`flex_1 + min_w_0 +
+    /// overflow_hidden` で余白を吸収するため、左の検索欄（340 px）と右側の
+    /// ボタン群の座標は変わらず、CDP の TOOLBAR_CENTER_Y もそのまま使える。
+    fn filter_preset_chips(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.dashboard.active_filter_preset();
+        let chips: Vec<Stateful<Div>> = FILTER_PRESETS
+            .iter()
+            .enumerate()
+            .map(|(index, preset)| {
+                let id = preset.id;
+                filter_preset_chip(("filter-preset", index), preset, active == Some(id))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _event, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.apply_filter_preset(id, cx);
+                    }))
+            })
+            .collect();
+        h_flex()
+            .gap_1()
+            .flex_1()
+            .min_w_0()
+            .justify_center()
+            .overflow_hidden()
+            .id(FILTER_PRESETS_GROUP_ID)
+            .role(Role::Group)
+            .aria_label("フィルタプリセット")
+            .children(chips)
+    }
+
     fn toolbar(&self, focused: bool, cx: &mut Context<Self>) -> Div {
         // 表示は「確定前 + 変換中 + 確定後」の 3 分割。IME 変換中の文字列は
         // 青 + 下線で見せ、Dashboard の絞り込みにはまだ渡さない。
@@ -1310,7 +1366,7 @@ impl TaskManagerApp {
             .flex()
             .items_center()
             .gap_2()
-            .w(px(340.0))
+            .w(px(FILTER_BOX_WIDTH))
             .h(px(30.0))
             .px_3()
             .rounded_md()
@@ -1354,6 +1410,7 @@ impl TaskManagerApp {
             .h(px(TOOLBAR_HEIGHT))
             .flex_shrink_0()
             .child(filter_box)
+            .child(self.filter_preset_chips(cx))
             .child(
                 h_flex()
                     .gap_3()
@@ -1868,6 +1925,33 @@ impl TaskManagerApp {
         if matches!(&self.source, DataSource::Demo(_)) {
             content = content.child(onboarding_card());
         }
+        // cgroup グルーピングは読み取り専用。色ではなくラベルと件数で示し、
+        // 既存のセンサー / 詳細セクションの id と座標は変更しない（R1-I12）。
+        content = content.child(
+            section_title("cgroup グループ")
+                .id("details-cgroup-title")
+                .role(Role::Heading)
+                .aria_level(2),
+        );
+        let groups = self.dashboard.cgroup_groups();
+        if groups.is_empty() {
+            content = content.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette().muted))
+                    .child("cgroup 情報なし"),
+            );
+        } else {
+            for (index, group) in groups.iter().enumerate() {
+                content = content.child(
+                    div()
+                        .id(("details-cgroup-row", index))
+                        .text_xs()
+                        .text_color(rgb(palette().text))
+                        .child(cgroup_group_text(&group.label, group.members.len())),
+                );
+            }
+        }
         content = content.child(
             section_title("センサー / 温度")
                 .id("details-sensors-title")
@@ -1953,6 +2037,9 @@ impl TaskManagerApp {
             .parent_pid
             .map(|pid| pid.to_string())
             .unwrap_or_else(|| "—".to_string());
+        // 詳細パネルはこのプロセスが選択されているときだけ描画されるので、
+        // Dashboard の選択プロセス時系列をそのままスパークラインへ渡せる。
+        let cpu_values = self.dashboard.selected_cpu_values();
 
         v_flex()
             .gap_2()
@@ -1982,6 +2069,30 @@ impl TaskManagerApp {
             )
             .child(kv("ユーザー", user))
             .child(kv("CPU", format::format_cpu_percent(process.cpu_percent)))
+            .child(
+                section_title("CPU 推移")
+                    .id("details-cpu-history-title")
+                    .role(Role::Heading)
+                    .aria_level(2),
+            )
+            .child(process_sparkline(
+                PROCESS_CPU_SPARKLINE_ID,
+                process.name.clone(),
+                &cpu_values,
+                palette().blue,
+                28.0,
+            ))
+            .child(
+                div()
+                    .id("details-cpu-history-value")
+                    .text_xs()
+                    .text_color(rgb(palette().muted))
+                    .child(format!(
+                        "最新 {} / {} サンプル",
+                        process_sparkline_value_text(&cpu_values),
+                        cpu_values.len()
+                    )),
+            )
             .child(kv(
                 "メモリ (RSS)",
                 format::format_bytes(process.memory_bytes),
@@ -2060,6 +2171,18 @@ impl TaskManagerApp {
                 false,
             ),
         };
+        // Read-only power / sampling / cgroup summary (R1-I10..I12). It is
+        // appended after the existing fields so every CDP hook and the live
+        // region text stay unchanged.
+        let power_summary = match snapshot {
+            Some(snapshot) => format!(
+                "電源 {} / {} / cgroup {} グループ",
+                snapshot.power.source.label(),
+                snapshot.sampling.profile.label(),
+                snapshot.cgroups.len()
+            ),
+            None => "電源 —".to_string(),
+        };
         let show_stale = is_stale(matches!(&self.source, DataSource::Live(_)), self.stale);
         let live_text = a11y_live_text(self.dashboard.status(), show_stale);
         let announcement = live_text.clone();
@@ -2098,6 +2221,8 @@ impl TaskManagerApp {
                     .child(last_update)
                     .child(div().text_color(rgb(palette().dim)).child("|"))
                     .child(counts)
+                    .child(div().text_color(rgb(palette().dim)).child("|"))
+                    .child(power_summary)
                     .children(show_stale.then(|| {
                         div()
                             .text_color(rgb(palette().yellow))
@@ -2195,9 +2320,12 @@ impl TaskManagerApp {
             .map(|value| value as u32)
             .unwrap_or(0);
         let rows = self.dashboard.visible_count();
-        // Same helper as the sampler uses, so the reported value is exactly the
-        // cadence the next sample will wait for.
+        // `interval=` keeps the user-configured value byte-for-byte for the
+        // existing CDP hooks; the additive `sampling_ms=` reports the adaptive
+        // cadence the sampler actually waits for (R1-I11).
         let interval_ms = sampler_wait(self.dashboard.interval()).as_millis() as u64;
+        let effective_interval_ms =
+            sampler_wait(self.dashboard.effective_interval()).as_millis() as u64;
         let theme_label = match theme() {
             tm_viewmodel::Theme::Dark => "dark",
             tm_viewmodel::Theme::Light => "light",
@@ -2221,6 +2349,8 @@ impl TaskManagerApp {
             self.menu_proof
         };
         let proof = proof_with_menu(&proof, menu);
+        let proof = proof_with_preset(&proof, self.dashboard.active_filter_preset());
+        let proof = proof_with_sampling(&proof, self.dashboard.snapshot(), effective_interval_ms);
         document.set_title(&format!(
             "GPUI タスクマネージャー (Web) | mode={mode} tick={} rows={rows} selected={selected} filter={filter}",
             self.ticks
@@ -2469,6 +2599,14 @@ impl Render for TaskManagerApp {
 
 // ------------------------------------------------------------------ helpers
 
+/// Read-only cgroup grouping row: normalised label plus member count (R1-I12).
+///
+/// The label is already sanitised and redacted at the probe / agent boundaries;
+/// this helper only formats it and never embeds user-supplied text in an id.
+fn cgroup_group_text(label: &str, members: usize) -> String {
+    format!("{label} — {members} 件")
+}
+
 /// Accessible name for one process row.
 ///
 /// The coloured status dot and usage colour are decorative; the name repeats
@@ -2625,6 +2763,52 @@ fn proof_with_reconnect(proof: &str, required: bool) -> String {
 #[cfg(any(target_family = "wasm", test))]
 fn proof_with_menu(proof: &str, menu: MenuProof) -> String {
     format!("{proof}menu={};", menu.proof_value())
+}
+
+/// Fixed ASCII identifier for a filter preset in the DOM proof.
+///
+/// The Japanese chip label is intentionally *not* mirrored: a fixed identifier
+/// keeps the `key=value;` grammar stable and can never carry user text, a
+/// hostname or the agent token. Match is exhaustive so a newly added preset
+/// forces this mapping to be updated.
+#[cfg(any(target_family = "wasm", test))]
+fn preset_proof_value(id: FilterPresetId) -> &'static str {
+    match id {
+        FilterPresetId::All => "all",
+        FilterPresetId::HighCpu => "high_cpu",
+        FilterPresetId::HighMemory => "high_memory",
+        FilterPresetId::LargeVirtualMemory => "large_virtual_memory",
+        FilterPresetId::Running => "running",
+    }
+}
+
+/// Appends the active filter preset to the DOM proof string.
+///
+/// Additive only: `none` or a fixed identifier from [`preset_proof_value`], so
+/// every pre-existing `key=value;` pair stays byte-for-byte identical.
+#[cfg(any(target_family = "wasm", test))]
+fn proof_with_preset(proof: &str, preset: Option<FilterPresetId>) -> String {
+    let value = preset.map(preset_proof_value).unwrap_or("none");
+    format!("{proof}preset={value};")
+}
+
+/// Appends the adaptive power / sampling / cgroup summary to the DOM proof.
+///
+/// Additive only: every value is a fixed ASCII identifier or a number, so no
+/// agent-derived text, host name or token can enter the proof. The pre-existing
+/// `key=value;` pairs remain byte-for-byte identical (R1-I10..I12).
+#[cfg(any(target_family = "wasm", test))]
+fn proof_with_sampling(
+    proof: &str,
+    snapshot: Option<&SystemSnapshot>,
+    effective_interval_ms: u64,
+) -> String {
+    let source = snapshot.map_or("none", |snapshot| snapshot.power.source.id());
+    let profile = snapshot.map_or("none", |snapshot| snapshot.sampling.profile.id());
+    let groups = snapshot.map_or(0, |snapshot| snapshot.cgroups.len());
+    format!(
+        "{proof}power={source};sampling={profile};sampling_ms={effective_interval_ms};cgroups={groups};"
+    )
 }
 
 /// Status announced after the row menu's PID action. No clipboard write is
@@ -3244,5 +3428,195 @@ mod tests {
             assert!(!step.contains('\n'), "{step}");
             assert!(!step.contains("secret"), "{step}");
         }
+    }
+
+    // ------------------------------------------------- R1-I06 / R1-I08 配線
+
+    #[test]
+    fn filter_preset_chip_row_keeps_cdp_geometry_and_legacy_hook_bytes() {
+        // プリセット行はツールバー中央の余白に追加するだけなので、CDP が
+        // クリック座標を再計算する定数と検索欄の幅は一切変わらない。
+        assert_eq!(TOOLBAR_HEIGHT, 36.0);
+        assert_eq!(ROOT_PAD, 12.0);
+        assert_eq!(OVERVIEW_HEIGHT, 260.0);
+        assert_eq!(FILTER_BOX_WIDTH, 340.0);
+        assert_eq!(DETAILS_WIDTH, 320.0);
+        assert_eq!(FILTER_PRESETS_GROUP_ID, "filter-presets");
+        assert_eq!(PROCESS_CPU_SPARKLINE_ID, "process-cpu-sparkline");
+        assert_ne!(PROCESS_CPU_SPARKLINE_ID, "cpu-sparkline");
+
+        // 既存フックの key=value; はバイト単位で不変（末尾追加のみ）。
+        let legacy = "mode=demo;tick=7;rows=3;theme=dark;";
+        let proof = proof_with_preset(&proof_with_menu(legacy, MenuProof::None), None);
+        assert!(proof.starts_with(legacy), "{proof}");
+        assert_eq!(
+            proof,
+            "mode=demo;tick=7;rows=3;theme=dark;menu=none;preset=none;"
+        );
+        assert_eq!(A11Y_LIVE_DOM_ID, "tm-web-a11y-live");
+    }
+
+    #[test]
+    fn filter_preset_wiring_covers_every_builtin_and_clears_the_text_filter() {
+        use crate::widgets::{filter_preset_a11y_label, filter_preset_text};
+
+        assert_eq!(FILTER_PRESETS.len(), 5);
+        let mut ids = std::collections::HashSet::new();
+        for preset in FILTER_PRESETS {
+            assert!(
+                ids.insert(preset.id),
+                "duplicate preset id: {:?}",
+                preset.id
+            );
+            assert_eq!(preset.label, preset.id.label());
+            // 全プリセットの filter.text が空なので、チップ押下時に IME ミラーの
+            // 表示テキストもクリアして不一致を作らない（apply_filter_preset）。
+            assert!(preset.filter.text.is_empty(), "{:?}", preset.id);
+            // active は色ではなく ✓ とアクセシブルなラベルで示す。
+            let active = filter_preset_text(preset, true);
+            assert!(active.contains('✓'), "{active}");
+            assert!(active.contains(preset.label), "{active}");
+            assert_eq!(filter_preset_text(preset, false), preset.label);
+            assert!(
+                filter_preset_a11y_label(preset, true).contains("適用中"),
+                "{preset:?}"
+            );
+        }
+
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        for preset in FILTER_PRESETS {
+            let effects = dashboard.apply(Command::ApplyFilterPreset(preset.id));
+            assert!(effects.is_empty(), "preset command must be effect-free");
+            assert_eq!(dashboard.active_filter_preset(), Some(preset.id));
+            assert_eq!(dashboard.filter_text(), "");
+        }
+        // 直接の文字入力は active 印を消す（チップの ✓ が残らない）。
+        dashboard.apply(Command::SetFilterText("firefox".to_string()));
+        assert_eq!(dashboard.active_filter_preset(), None);
+    }
+
+    #[test]
+    fn selected_cpu_sparkline_uses_dashboard_series_and_fixed_id() {
+        use crate::widgets::process_sparkline_a11y_label;
+
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        let mut probe = DemoProbe::new();
+        let first = probe.sample().expect("demo snapshot");
+        let key = first.processes[0].key;
+        let name = first.processes[0].name.clone();
+        dashboard.ingest(first);
+        dashboard.apply(Command::Select(Some(key)));
+        assert!(
+            dashboard.selected_cpu_values().is_empty(),
+            "選択変更で時系列はリセットされる"
+        );
+        dashboard.ingest(probe.sample().expect("demo snapshot"));
+        let values = dashboard.selected_cpu_values();
+        assert_eq!(values.len(), 1);
+        // 詳細パネルに渡すラベルにプロセス名・最新値・サンプル数が載ること。
+        let label = process_sparkline_a11y_label(&name, &values);
+        assert!(label.starts_with(&name), "{label}");
+        assert!(
+            label.contains(&process_sparkline_value_text(&values)),
+            "{label}"
+        );
+        assert!(label.contains("1 サンプル"), "{label}");
+    }
+
+    #[test]
+    fn dom_proof_preset_field_is_additive_and_token_free() {
+        let token = "super-secret-agent-token";
+        let legacy =
+            "mode=live;tick=5;rows=3;theme=dark;interval=2000;export=none;reconnect=0;menu=none;";
+        for (preset, value) in [
+            (None, "none"),
+            (Some(FilterPresetId::All), "all"),
+            (Some(FilterPresetId::HighCpu), "high_cpu"),
+            (Some(FilterPresetId::HighMemory), "high_memory"),
+            (
+                Some(FilterPresetId::LargeVirtualMemory),
+                "large_virtual_memory",
+            ),
+            (Some(FilterPresetId::Running), "running"),
+        ] {
+            let proof = proof_with_preset(legacy, preset);
+            assert!(proof.starts_with(legacy), "{proof}");
+            assert_eq!(proof, format!("{legacy}preset={value};"));
+            assert!(!proof.contains(token), "{proof}");
+            // 固定 ASCII 識別子のみ（日本語ラベルやユーザー入力は鏡像しない）。
+            assert!(!proof.contains(' '), "{proof}");
+            assert_eq!(proof.matches("preset=").count(), 1);
+        }
+    }
+
+    // ------------------------------------------ R1-I10 / R1-I11 / R1-I12 配線
+
+    #[test]
+    fn dom_proof_sampling_fields_are_additive_and_token_free() {
+        use tm_core::demo::demo_snapshot;
+
+        let token = "super-secret-agent-token";
+        let legacy = "mode=demo;tick=7;interval=2000;preset=none;";
+        let snapshot = demo_snapshot(0);
+        let proof = proof_with_sampling(legacy, Some(&snapshot), 2_500);
+        assert!(proof.starts_with(legacy), "{proof}");
+        assert_eq!(
+            proof,
+            "mode=demo;tick=7;interval=2000;preset=none;\
+             power=ac;sampling=interactive;sampling_ms=2500;cgroups=2;"
+        );
+        assert_eq!(
+            proof_with_sampling(legacy, None, 1_000),
+            format!("{legacy}power=none;sampling=none;sampling_ms=1000;cgroups=0;")
+        );
+        assert!(!proof.contains(token), "{proof}");
+        assert!(!proof.contains(' '), "{proof}");
+        assert_eq!(proof.matches("power=").count(), 1);
+        assert_eq!(proof.matches("sampling_ms=").count(), 1);
+    }
+
+    #[test]
+    fn legacy_wire_snapshot_without_new_fields_still_deserialises() {
+        // 既存エージェントが power/sampling/cgroups を送らない場合でも、
+        // serde(default) で安全に読め、サンプリングを遅くしないこと。
+        let original = tm_core::demo::demo_snapshot(0);
+        let mut value = serde_json::to_value(&original).expect("serialise");
+        let object = value.as_object_mut().expect("snapshot object");
+        for field in ["power", "sampling", "cgroups"] {
+            assert!(object.remove(field).is_some(), "fixture had {field}");
+        }
+        let restored: SystemSnapshot = serde_json::from_value(value).expect("legacy wire");
+        assert_eq!(restored.power.source.id(), "unknown");
+        assert!(restored.power.batteries.is_empty());
+        assert!(restored.cgroups.is_empty());
+        assert_eq!(restored.sampling.profile.id(), "interactive");
+        assert_eq!(restored.processes.len(), original.processes.len());
+        assert_eq!(restored.hostname, original.hostname);
+
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        dashboard.ingest(restored);
+        assert_eq!(dashboard.effective_interval(), DEFAULT_REFRESH_INTERVAL);
+    }
+
+    #[test]
+    fn cgroup_grouping_is_displayed_from_the_dashboard_snapshot() {
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        assert!(dashboard.cgroup_groups().is_empty());
+        dashboard.ingest(tm_core::demo::demo_snapshot(0));
+        let groups = dashboard.cgroup_groups();
+        assert_eq!(groups.len(), 2);
+        for group in groups {
+            let row = cgroup_group_text(&group.label, group.members.len());
+            assert!(row.contains(&group.label), "{row}");
+            assert!(
+                row.contains(&format!("{} 件", group.members.len())),
+                "{row}"
+            );
+            assert!(group.label.chars().all(|ch| !ch.is_control()));
+        }
+        assert_eq!(
+            cgroup_group_text("demo.slice/system.service", 3),
+            "demo.slice/system.service — 3 件"
+        );
     }
 }

@@ -569,9 +569,40 @@ impl Dashboard {
         self.active_preset
     }
 
-    /// Current refresh interval.
+    /// Current user-configured refresh interval.
     pub fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// Interval the sampler should actually wait: the configured value raised
+    /// to the snapshot's adaptive floor, when one is available (R1-I11).
+    ///
+    /// Before the first snapshot (or with a legacy wire snapshot whose
+    /// `sampling` field defaults to zero) this is exactly `interval()`, so the
+    /// existing startup cadence is unchanged.
+    pub fn effective_interval(&self) -> Duration {
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.sampling.effective_interval(self.interval))
+            .unwrap_or(self.interval)
+    }
+
+    /// Power state of the latest snapshot, if one has been ingested.
+    pub fn power(&self) -> Option<&tm_core::PowerSnapshot> {
+        self.snapshot.as_ref().map(|snapshot| &snapshot.power)
+    }
+
+    /// Adaptive sampling plan of the latest snapshot, if one has been ingested.
+    pub fn sampling_plan(&self) -> Option<tm_core::SamplingPlan> {
+        self.snapshot.as_ref().map(|snapshot| snapshot.sampling)
+    }
+
+    /// Read-only cgroup groups of the latest snapshot (R1-I12).
+    pub fn cgroup_groups(&self) -> &[tm_core::CgroupGroup] {
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.cgroups.as_slice())
+            .unwrap_or_default()
     }
 
     /// Whether sampling is paused.
@@ -1372,6 +1403,54 @@ mod tests {
         assert_eq!(dashboard.interval(), MIN_REFRESH_INTERVAL);
         dashboard.apply(Command::SetInterval(Duration::from_secs(3_600)));
         assert_eq!(dashboard.interval(), MAX_REFRESH_INTERVAL);
+    }
+
+    #[test]
+    fn effective_interval_follows_the_snapshot_plan_without_changing_startup() {
+        use tm_core::{
+            BatterySnapshot, BatteryState, PowerSnapshot, PowerSource, SamplingPlan,
+            SamplingProfile, BATTERY_INTERVAL_MS, LOW_BATTERY_PERCENT,
+        };
+
+        let mut dashboard = dashboard();
+        // No snapshot yet: exactly the configured cadence.
+        assert_eq!(dashboard.effective_interval(), DEFAULT_REFRESH_INTERVAL);
+        assert!(dashboard.power().is_none());
+        assert!(dashboard.sampling_plan().is_none());
+        assert!(dashboard.cgroup_groups().is_empty());
+
+        // The demo snapshot is on AC and keeps the interactive 1 s cadence.
+        dashboard.ingest(demo_snapshot(0));
+        assert_eq!(dashboard.effective_interval(), DEFAULT_REFRESH_INTERVAL);
+        assert_eq!(dashboard.cgroup_groups().len(), 2);
+
+        // A battery plan raises a too-fast configured interval as a floor.
+        let mut battery = demo_snapshot(1);
+        battery.power = PowerSnapshot {
+            source: PowerSource::Battery,
+            batteries: vec![BatterySnapshot {
+                name: "BAT0".into(),
+                capacity_percent: Some(LOW_BATTERY_PERCENT + 10),
+                state: BatteryState::Discharging,
+            }],
+        };
+        battery.sampling =
+            tm_core::recommended_sampling_plan(&battery.power, tm_core::WindowVisibility::Visible);
+        dashboard.ingest(battery);
+        assert_eq!(
+            dashboard.sampling_plan(),
+            Some(SamplingPlan {
+                interval_ms: BATTERY_INTERVAL_MS,
+                profile: SamplingProfile::Battery,
+            })
+        );
+        assert_eq!(
+            dashboard.effective_interval(),
+            Duration::from_millis(BATTERY_INTERVAL_MS)
+        );
+        // A deliberately slower user setting is always respected.
+        dashboard.apply(Command::SetInterval(Duration::from_secs(10)));
+        assert_eq!(dashboard.effective_interval(), MAX_REFRESH_INTERVAL);
     }
 
     #[test]

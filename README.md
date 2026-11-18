@@ -233,8 +233,8 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 
 | 項目 | 結果 |
 | --- | --- |
-| `cargo test --workspace` | **389 passed / 0 failed**（core 144 / viewmodel 69 / platform 33 / agent 82 / app 61） |
-| web ユニットテスト | **86 passed / 0 failed**（SSE / 行メニュー / オンボーディング等を含む） |
+| `cargo test --workspace` | **399 passed / 0 failed**（core 150 / viewmodel 70 / platform 34 / agent 82 / app 63） |
+| web ユニットテスト | **93 passed / 0 failed**（プリセット / 电源 / SSE / 行メニュー等を含む） |
 | `cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks` | 成功（警告 0、root / web とも） |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 成功（警告 0、root / web とも） |
 | `cargo fmt --all --check` | 成功 |
