@@ -85,8 +85,8 @@ status: current
 - [x] schema version の前方/後方互換（R2X-D3）— 設定の opaque version 保持と
       wire の旧版受け入れを実装。
 - [x] R2X-D5 ディスク使用率を checked 算術の derived 値へ修正。
-- [ ] R2X-D5B 真の f_bfree ベース used 値（予約ブロック除外）を取得する —
-      sysinfo 0.40.x に API が無く、新規依存または FFI の判断が必要。
+- [x] R2X-D5B は derived 値で妥協すると判断 — sysinfo 0.40.x に f_bfree API が無く、
+      新規依存/unsafe FFI を避ける。予約ブロック除外が必要なら再開。
 - [x] Windows taskkill 意味論と PID 保護（R2X-P5〜P8）— エラー分類、Users 更新、
       capability の実収集反映を追加。
 - [x] 重複ヘッダ拒否・Host 不一致・stale 表示（dcd9e9c / dde9bcd）。
@@ -97,6 +97,9 @@ status: current
 
 - [x] R1S-OPS-13 web supply-chain とドキュメントを baseline-unreviewed 方針へ統一
 
+- [ ] R1-I06B フィルタプリセット / 選択プロセス スパークラインを shell.rs へ配線
+- [ ] R1-I10B 電源・サンプリング・cgroup を SystemSnapshot / UI へ接続
+
 ### 優先度: 低
 
 - [x] 履歴トレンド差分バッジ（R5-I05）— 純粋ロジックと widget を追加し概要カードへ配線。※R5-I02 は却下済み。
@@ -104,20 +107,21 @@ status: current
       UI / CLI 配線は R1-I02-UI として分離。
 - [x] R1-I02-UI CSV/JSON エクスポートを CLI / Web の UI へ接続
       （0600 権限、既定 redact、DOM proof は加法変更）。
-- [ ] 名前付きフィルタプリセット、選択プロセスの時系列スパークライン
-      （R1-I06, R1-I08）。
-- [ ] バッテリー／電源状態、適応的サンプリング、cgroup グルーピング
-      （R1-I10, R1-I11, R1-I12）。
-- [ ] エージェントのストリーミング配信、ブラウザ初回オンボーディング、
-      行コンテキストメニュー（R1-I14, R1-I16, R1-I19）。
+- [x] フィルタプリセットと選択プロセス スパークライン（R1-I06/I08）— ロジックと
+      widget を追加。shell.rs への配線は R1-I06B として分離。
+- [x] 電源状態/適応サンプリング/cgroup データ（R1-I10〜I12）— core/platform に
+      型と probe を追加。SystemSnapshot への組込みは R1-I10B として分離。
+- [x] SSE 配信 / 初回オンボーディング / 行メニュー（R1-I14/I16/I19）— DOM proof は
+      末尾追加のみ、redact / a11y 契約を維持。
 - [x] CDP クリック座標を DOM/セレクタ取得へ変更（R1S-ARCH-03/R1-OPS-11）— canvas
       rect 基準の相対座標とフォールバックを追加。
 - [x] PoC の `cdp_verify.py` に「証拠収集のみ」と明記（R1S-OPS-12）。
-- [ ] HiDPI／モニタ間移動時の表示を実機で確認する（R3-A05）。
-- [ ] スクリーンショットと証跡数値の鮮度、性能記述を再測定する
-      （R1-G12, R1-G13）。
-- [ ] 放置されたローカルブランチ／merged リモートブランチを整理する
-      （R1-G14）。
+- [x] R3-A05 の確認手順と環境を調査・記録（notes/environment-verification.md）。
+      実機の目視確認は未実施（ユーザー環境操作が必要）。
+- [x] スクリーンショット/数値の鮮度を調査・記録（同レポート）。性能再測定は
+      実環境・大規模データが必要で未実施。
+- [x] ブランチ状況を調査・記録（同レポート）。削除は破壊的操作のため
+      ユーザー承認待ち（実行していない）。
 
 ## 完了
 
