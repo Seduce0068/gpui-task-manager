@@ -5192,7 +5192,8 @@ mod tests {
             user: "testuser",
             hostname: "nuc",
         };
-        let redacted = core_redact_text("secret /home/testuser/project user:testuser host:nuc", &ids);
+        let redacted =
+            core_redact_text("secret /home/testuser/project user:testuser host:nuc", &ids);
         assert!(!redacted.contains("testuser"), "{redacted}");
         assert!(!redacted.contains("/home/testuser"), "{redacted}");
         assert!(!redacted.contains("host:nuc"), "{redacted}");
