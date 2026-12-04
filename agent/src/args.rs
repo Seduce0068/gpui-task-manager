@@ -342,8 +342,8 @@ mod tests {
         // accepting it would make a running agent unreachable from the browser.
         for address in [
             "0.0.0.0:8787",
-            "192.168.1.10:8787",
-            "10.0.0.1:80",
+            "192.0.2.10:8787",
+            "198.51.100.1:80",
             "127.0.0.2:8787",
         ] {
             let error = parse_args(&["--listen", address]).expect_err("must be rejected");
