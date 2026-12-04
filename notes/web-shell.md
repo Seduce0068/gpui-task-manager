@@ -150,7 +150,7 @@ URL クエリが無い場合、`tm_core::demo::DemoProbe` を `DataSource::Demo`
 
 1. `GET <agent>/api/v1/snapshot?limit=500` を `Authorization: Bearer <token>` 付きで送る
 2. `{schema_version, total_process_count, snapshot}` を `serde_json` でパース
-3. `schema_version` を `tm_core::WIRE_SCHEMA_VERSION` と照合
+3. `schema_version` を `check_schema_version()`（`web/src/agent.rs:1482-1498`）で検査（旧版は受理、未来版は拒否）
 4. `dashboard.ingest(snapshot)` で反映（`total_process_count` はステータスバーに表示）
 
 **多重取得しない**: ループは「取得 → ingest → 1 秒待つ」の逐次実行なので、

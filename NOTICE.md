@@ -28,8 +28,8 @@
 
 ## ライセンス family 一覧（全依存）
 
-上記の表は主要コンポーネントのみを列挙しているが、実際の静的リンク依存は
-root と web の 2 ワークスペースを合わせて約 783 crates にのぼる。以下は
+上記の表は主要コンポーネントのみを列挙しているが、root と web の 2 ワークスペースの
+依存グラフを合わせると約 822 crates にのぼる。以下は
 `deny.toml` の `[licenses].allow` / `exceptions` と `cargo metadata` の
 `license` 値（root + web）から導出した全ライセンス family の一覧で、
 主要コンポーネントに限定せず網羅することを目的とする。
@@ -52,15 +52,15 @@ root と web の 2 ワークスペースを合わせて約 783 crates にのぼ�
 | `MIT` | 許容 | `deny.toml` allow |
 | `MIT-0` | 許容 | `deny.toml` allow。`CC0-1.0 OR MIT-0 OR Apache-2.0` 等として出現 |
 | `MPL-2.0` | 弱コピーレフト | `deny.toml` allow |
-| `NCSA` | AND 条件 | `(MIT OR Apache-2.0) AND NCSA`。Unicode データ由来 |
+| `NCSA` | 非リンク（fuzzing 時のみ） | `libfuzzer-sys`（`rav1e` の `cfg(fuzzing)` 依存）の `(MIT OR Apache-2.0) AND NCSA`。host / wasm の通常ビルドと SBOM には含まれない |
 | `Unicode-3.0` | 許容（Unicode データ） | `deny.toml` allow。各ワークスペースで 22 crates が単独 license 値とする |
 | `Unlicense` | パブリックドメイン宣言 | `deny.toml` allow。`Unlicense OR MIT` / `Unlicense/MIT` として出現 |
 | `Zlib` | 許容 | `deny.toml` allow |
 
 `GPL-2.0-only` と `LGPL-2.1-or-later` は `cargo metadata` の OR 式に現れるが
-選択されない代替であり、`NCSA` は AND 条件として許容ライセンスと併存する。
-いずれも `cargo deny check` の許可範囲内で、個別の適用条件は同梱ライセンス
-全文で確認できる。
+選択されない代替である。`NCSA` は `libfuzzer-sys` の `cfg(fuzzing)` 依存にのみ
+現れ、通常の host / wasm ビルドには含まれないため `deny.toml` の allow 対象外
+とする。OR 式の適用条件は同梱ライセンス全文で確認できる。
 
 ## SBOM のスコープ
 
