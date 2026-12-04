@@ -8,7 +8,7 @@ Ubuntu 系デスクトップ向けの**システムタスクマネージャー**
 
 ![ネイティブ版（Wayland、実データ、--redact でホスト名等をマスク）](notes/assets/task-manager-native-wayland.png)
 
-![ブラウザ版（GPUI Web / wasm、ライブデータ、--redact 適用）](notes/assets/web-shell-08-final-live.png)
+![ブラウザ版（GPUI Web / wasm、デモデータ表示例）](notes/assets/web-shell-05-filter-demo.png)
 
 - 第一ターゲット: **Kubuntu 2026.04 / KDE Plasma 6 / Wayland**（実機検証）
 - スタック: Rust 1.95+ / `gpui-kit =0.9.1`（`gpui-pre 0.3.12`）/ `sysinfo =0.40.3` / `rustix =1.1.6`
@@ -449,8 +449,8 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 
 | 項目 | 結果 |
 | --- | --- |
-| `cargo test --workspace` | **745 passed / 0 failed**（core 216 / viewmodel 149 / platform 48 / agent 158 / app 173、2026-11-20 実測） |
-| web ユニットテスト | **264 passed / 0 failed**（fetch 制限 / redaction / プリセット / 電源 / SSE / 行メニュー / オンボーディング等を含む、2026-11-20 実測） |
+| `cargo test --workspace` | **744 passed / 0 failed**（core 216 / viewmodel 149 / platform 48 / agent 158 / app 173、2026-12-04 実測） |
+| web ユニットテスト | **264 passed / 0 failed**（fetch 制限 / redaction / プリセット / 電源 / SSE / 行メニュー / オンボーディング等を含む、2026-12-04 実測） |
 | `cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks` | 成功（警告 0、root / web とも） |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 成功（警告 0、root / web とも） |
 | `cargo fmt --all --check` | 成功 |
@@ -458,7 +458,7 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 | デモ起動 | 成功（`--demo`、合成データ） |
 | エージェント | `/healthz` 200、トークンなし 401、クエリトークン 401、`limit` 動作、CORS（403 含む）、Host 検証 403、405、ループバック強制を確認。並列接続（最大 8）でアイドル 3 本下でも `/healthz` 3.04 ms、超過は即 503（2026-11-16 実測） |
 | wasm スパイク | `trunk build --release` 成功、ヘッドレス Chrome で描画・CJK・入力・fetch を確認（WebGL2 フォールバック） |
-| ブラウザ版シェル | `web/` に実装。デモ / ライブ（agent 接続）を Chrome **158** / Edge 157 / Firefox 160 の互換マトリクスで検証成功（WebDriver BiDi。F1 は合成キーで検証しており信頼済みキーは未確認）。CDP による日常のヘッドレス Runtime Proof は Chrome **157** で実施しており（[web/README.md](web/README.md)「必要環境」参照）、互換マトリクスの 158 とは用途が異なる。Safari / Brave / モバイル / 実 GPU の WebGPU は未検証のまま（[画像](notes/assets/web-shell-08-final-live.png)、詳細は [notes/web-shell.md](notes/web-shell.md)） |
+| ブラウザ版シェル | `web/` に実装。デモ / ライブ（agent 接続）を Chrome **158** / Edge 157 / Firefox 160 の互換マトリクスで検証成功（WebDriver BiDi。F1 は合成キーで検証しており信頼済みキーは未確認）。CDP による日常のヘッドレス Runtime Proof は Chrome **157** で実施しており（[web/README.md](web/README.md)「必要環境」参照）、互換マトリクスの 158 とは用途が異なる。Safari / Brave / モバイル / 実 GPU の WebGPU は未検証のまま（詳細は [notes/web-shell.md](notes/web-shell.md)） |
 | `cargo audit` | 脆弱性 0 / 未保守警告 9 件（GPUI 依存由来、内訳は [DESIGN.md](DESIGN.md) §14） |
 | `cargo-deny` | ルート / web とも **advisories / bans / licenses / sources すべて ok**（未保守 9 件は理由付き ignore、内訳は [DESIGN.md](DESIGN.md) §14） |
 | Dependabot | Cargo（ルート / web）と GitHub Actions の週次更新を設定。セキュリティアラート / 自動修正を有効化。初回更新ジョブ 3 件実行、PR #1（actions/checkout 4→7）作成・PR CI 成功。Actions はコミット SHA 固定（タグはコメント併記）、Dependabot github-actions 週次更新で追従 |
@@ -470,7 +470,7 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 | CI | 10 ジョブ（gates / wasm / msrv-1-95 / cdp-verify / native-windows / native-macos / cargo-deny / release-linux / web-dist / sbom、2026-11-19 定義再確認） |
 | 設定の永続化（ネイティブ） | 保存（0600・原子的）と復元を実機確認（[画像](notes/assets/settings-restore.png)、`TM_DEBUG_SETTINGS=1`） |
 | 設定の永続化（ブラウザ） | 列クリックで保存、再読込で復元を CDP で確認（`web/verification/web-settings-evidence.json`） |
-| ライトテーマ（ブラウザ） | 状態フック `theme=dark` が既定、`theme=light` が復元され、切替ボタンで Dark ↔ Light と保存値が連動することを CDP で確認（[画像](notes/assets/web-shell-light-theme.png)、詳細は [notes/verification.md](notes/verification.md)） |
+| ライトテーマ（ブラウザ） | 状態フック `theme=dark` が既定、`theme=light` が復元され、切替ボタンで Dark ↔ Light と保存値が連動することを CDP で確認（詳細は [notes/verification.md](notes/verification.md)） |
 | 概要カードのレイアウト（ブラウザ） | システムカードの温度行とツールバーの重なりを修正（概要高さ 186 → 260 px）。CDP デモ / 設定 / IME（32/32）を再検証し、スクリーンショットで重なり解消を確認 |
 | DEB パッケージ | `bash packaging/linux/build-deb.sh` で 11 MB の `.deb` を生成、展開バイナリの `--version` と依存自動計算を確認 |
 

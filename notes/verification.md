@@ -778,7 +778,7 @@ API で明確にした。
 | a5 capability が実態より強い | **今回対応** | `PlatformInfo::native_read_only` 追加と意味の明文化（commit `f16c9b2`） |
 | a6 ネットワーク二重計上 | **対応済み** | `NetworkSnapshot::physical_totals` と `is_virtual_interface`（commit `931c7a7`） |
 | a7 ディスクの擬似マウント | **対応済み** | `total_space() > 0` フィルタ + 容量降順ソート（commit `67748a3`） |
-| a9 wire schema 版管理 | **対応済み** | `web/src/agent.rs` が `schema_version != WIRE_SCHEMA_VERSION` を検証 |
+| a9 wire schema 版管理 | **対応済み** | 旧版受理・未来版拒否（`schema_version <= WIRE_SCHEMA_VERSION`）。判定は `web/src/agent.rs` の `check_schema_version()`（1482-1498、2026-12-04 時点） |
 | a13 bidi 記述の不一致 | **対応済み** | `DESIGN.md` §7.1 が「bidi 制御文字を除去」と実装一致 |
 | a14 古い測定値 | **対応済み** | `DESIGN.md` / `RESEARCH.md` に「旧測定 2.24 MB」と注記 |
 | M3 Enter で即確定（安全側既定でない） | **対応済み** | `dialog_command`: `enter` → `CancelKill`、`ctrl+enter` → `ConfirmKill`。`DESIGN.md:237-239` も一致 |
