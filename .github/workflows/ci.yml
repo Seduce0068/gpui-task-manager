@@ -19,10 +19,9 @@ permissions:
 
 jobs:
   gates:
-    # 共有ワークフロー（rust-gates.yml@v1）が呼び出し側から解決できなく
-    # なったため、2026-12-04 に .github/workflows/rust-gates.yml へ複製し、
-    # 同一リポジトリ内の呼び出しに切り替えた。共有側を更新したら同期する。
-    uses: ./.github/workflows/rust-gates.yml
+    # 共通ワークフローは public の Seduce0068/workflows をタグ v1 で参照する。
+    # supply-chain を厳格にする場合は、v1 の解決先 SHA に固定する。
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@v1
     with:
       working_directory: .
       # 再利用ワークフローの `locked` 入力（既定 true）で check/test/clippy に
