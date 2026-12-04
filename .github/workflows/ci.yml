@@ -243,7 +243,7 @@ jobs:
       # ツール別タグ @cargo-deny は更新される moving tag で、上流 README も
       # SHA 固定を非推奨とする。immutable な v2.90.6 のコミットへ固定し、
       # 導入するツール版も明示する（pin 版のマニフェスト: cargo-deny 0.21.0）。
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@0.21.0
       - name: Validate advisory ignore policy (reason / expiry / 3-month cap)
@@ -412,7 +412,7 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       # immutable な v2.90.6 のコミット + ツール版を明示（マニフェストの latest）。
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: trunk@0.22.1
       # scripts/vendor-crate-licenses.sh parses `cargo metadata` with jq, the
@@ -549,7 +549,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # immutable な v2.90.6 のコミット + ツール版を明示（マニフェストの latest）。
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-cyclonedx@0.5.10
       # cargo-cyclonedx 0.5.10 には --locked オプションが無いため、
