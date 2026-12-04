@@ -19,11 +19,10 @@ permissions:
 
 jobs:
   gates:
-    # AGENTS.md §5 は共通ワークフローをタグ v1 にピン留めする方針だが、
-    # R2 の supply-chain 要件で外部参照の SHA 固定を強制するため、v1 の解決先
-    # コミットを SHA で固定する（末尾の v1 は可読性のためのコメント）。
-    # v1 タグを付け替えるときは、この SHA も同時に更新すること。
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@b7675efd8a9a84ebc5b560da628d1a82f3fbf98f # v1
+    # 共有ワークフロー（rust-gates.yml@v1）が呼び出し側から解決できなく
+    # なったため、2026-12-04 に .github/workflows/rust-gates.yml へ複製し、
+    # 同一リポジトリ内の呼び出しに切り替えた。共有側を更新したら同期する。
+    uses: ./.github/workflows/rust-gates.yml
     with:
       working_directory: .
       # 再利用ワークフローの `locked` 入力（既定 true）で check/test/clippy に
