@@ -1,0 +1,162 @@
+# 個人リポジトリ共通の再利用可能ワークフロー（Rust 検証ゲート）。
+#
+# ローカルの標準検証ループと同じ順序で実行する:
+#   fmt → check → test → clippy → 監査（任意）→ 追加ゲート
+# 呼び出し側からは次のように参照する:
+#   uses: onoderakeita/workflows/.github/workflows/rust-gates.yml@v1
+# 入力の一覧は README.md を参照。
+name: Rust gates
+
+on:
+  workflow_call:
+    inputs:
+      apt_packages:
+        description: "apt で追加導入するパッケージ（空白・改行区切り、任意）"
+        required: false
+        type: string
+        default: ""
+      rust_toolchain:
+        description: "rustup のツールチェーン名"
+        required: false
+        type: string
+        default: stable
+      wasm_targets:
+        description: "rustup target add する対象（カンマ区切り、任意）"
+        required: false
+        type: string
+        default: ""
+      extra_gates:
+        description: "固定ゲートの後に実行する追加コマンド（改行区切り、任意）"
+        required: false
+        type: string
+        default: ""
+      clippy_args:
+        description: "clippy の -D warnings に追記する引数（任意、例: -A clippy::module-inception）"
+        required: false
+        type: string
+        default: ""
+      env_vars:
+        description: "ゲート前に $GITHUB_ENV へ書き込む環境変数（KEY=VALUE を行区切り、任意）"
+        required: false
+        type: string
+        default: ""
+      working_directory:
+        description: "Cargo.toml のあるディレクトリ（既定はリポジトリ直下）"
+        required: false
+        type: string
+        default: "."
+      locked:
+        description: "Cargo.lock を書き換えないよう --locked を付ける"
+        required: false
+        type: boolean
+        default: true
+      audit:
+        description: "cargo audit による依存関係監査を実行する（任意）"
+        required: false
+        type: boolean
+        default: false
+      runner:
+        description: "実行するランナー"
+        required: false
+        type: string
+        default: ubuntu-24.04
+      timeout_minutes:
+        description: "ジョブのタイムアウト（分）"
+        required: false
+        type: number
+        default: 60
+
+jobs:
+  gates:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      LOCKED_FLAG: "${{ inputs.locked && '--locked' || '' }}"
+    steps:
+      - name: チェックアウト
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Tauri と rumdl (tikv-jemalloc-sys) のビルドで既定のランナー
+      # ディスクを使い切るため、Rust ゲートに不要な同梱物を先に消す。
+      - name: ディスクを空ける
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
+
+      - name: 追加の apt パッケージ
+        if: inputs.apt_packages != ''
+        env:
+          APT_PACKAGES: ${{ inputs.apt_packages }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          echo "$APT_PACKAGES" | xargs sudo apt-get install -y --no-install-recommends
+
+      - name: Rust ツールチェーン
+        run: |
+          set -euo pipefail
+          rustup toolchain install "${{ inputs.rust_toolchain }}" --profile minimal \
+            --component rustfmt --component clippy
+          rustup default "${{ inputs.rust_toolchain }}"
+
+      - name: 追加ターゲット（wasm32 等）
+        if: inputs.wasm_targets != ''
+        env:
+          TARGETS: ${{ inputs.wasm_targets }}
+        run: |
+          set -euo pipefail
+          for target in ${TARGETS//,/ }; do
+            rustup target add "$target"
+          done
+
+      - name: ビルドキャッシュ
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: 環境変数（追加）
+        if: inputs.env_vars != ''
+        env:
+          ENV_VARS: ${{ inputs.env_vars }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$ENV_VARS" | sed '/^$/d' >> "$GITHUB_ENV"
+
+      - name: 整形（fmt）
+        working-directory: ${{ inputs.working_directory }}
+        run: cargo fmt --all -- --check
+
+      - name: 型チェック（check）
+        working-directory: ${{ inputs.working_directory }}
+        run: cargo check --all-targets $LOCKED_FLAG
+
+      - name: テスト（test）
+        working-directory: ${{ inputs.working_directory }}
+        run: cargo test --all-targets $LOCKED_FLAG
+
+      - name: lint（clippy）
+        working-directory: ${{ inputs.working_directory }}
+        env:
+          CLIPPY_ARGS: ${{ inputs.clippy_args }}
+        run: cargo clippy --all-targets $LOCKED_FLAG -- -D warnings $CLIPPY_ARGS
+
+      - name: 監査ツール（cargo-audit）の導入
+        if: inputs.audit
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+        with:
+          tool: cargo-audit
+
+      - name: 依存監査（cargo audit）
+        if: inputs.audit
+        working-directory: ${{ inputs.working_directory }}
+        run: cargo audit
+
+      - name: 追加ゲート
+        if: inputs.extra_gates != ''
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          set -euo pipefail
+          ${{ inputs.extra_gates }}
