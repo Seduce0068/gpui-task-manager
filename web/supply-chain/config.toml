@@ -547,6 +547,11 @@ criteria = "baseline-unreviewed"
 version = "1.2.2"
 criteria = "baseline-unreviewed"
 
+[[exemptions.form_urlencoded]]
+version = "1.2.3"
+criteria = "baseline-unreviewed"
+notes = "Transitive bump with url 2.5.9 (from 1.2.2); awaiting manual diff audit"
+
 [[exemptions.freetype-sys]]
 version = "0.20.1"
 criteria = "baseline-unreviewed"
@@ -1866,6 +1871,11 @@ criteria = "baseline-unreviewed"
 [[exemptions.url]]
 version = "2.5.8"
 criteria = "baseline-unreviewed"
+
+[[exemptions.url]]
+version = "2.5.9"
+criteria = "baseline-unreviewed"
+notes = "Security patch for RUSTSEC-2026-0592 (from 2.5.8); awaiting manual diff audit"
 
 [[exemptions.usvg]]
 version = "0.46.0"
