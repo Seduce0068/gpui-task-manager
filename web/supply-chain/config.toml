@@ -71,6 +71,11 @@ criteria = "baseline-unreviewed"
 version = "1.0.104"
 criteria = "baseline-unreviewed"
 
+[[exemptions.anyhow]]
+version = "1.0.105"
+criteria = "baseline-unreviewed"
+notes = "Dependabot bump from 1.0.104; awaiting manual diff audit"
+
 [[exemptions.arbitrary]]
 version = "1.5.0"
 criteria = "baseline-unreviewed"
