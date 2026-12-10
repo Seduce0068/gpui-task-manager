@@ -2260,11 +2260,11 @@ impl TaskManagerApp {
                     .text_xs()
                     .text_color(rgb(palette().muted))
                     .child(source_label)
-                    .child(div().text_color(rgb(palette().dim)).child("|"))
+                    .child(div().text_color(rgb(status_message_color())).child("|"))
                     .child(last_update)
-                    .child(div().text_color(rgb(palette().dim)).child("|"))
+                    .child(div().text_color(rgb(status_message_color())).child("|"))
                     .child(counts)
-                    .child(div().text_color(rgb(palette().dim)).child("|"))
+                    .child(div().text_color(rgb(status_message_color())).child("|"))
                     .child(power_summary)
                     .children(show_stale.then(|| {
                         div()
@@ -2280,7 +2280,7 @@ impl TaskManagerApp {
                     .text_color(rgb(if is_error {
                         palette().red
                     } else {
-                        palette().dim
+                        status_message_color()
                     }))
                     .truncate()
                     .text_right()

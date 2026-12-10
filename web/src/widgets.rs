@@ -149,6 +149,12 @@ pub fn process_sparkline(
 }
 
 /// A small rounded status label.
+///
+/// `fg` is kept as-is when it already clears WCAG AA on the filled `bg`;
+/// otherwise [`filled_button_text_color`] substitutes a readable foreground.
+/// This is the same guard the settings-command buttons use, so a pill and a
+/// filled button never disagree about legibility. No label, id or accessibility
+/// contract changes.
 pub fn pill(text: impl Into<SharedString>, fg: u32, bg: u32) -> Div {
     div()
         .px_2()
@@ -156,7 +162,7 @@ pub fn pill(text: impl Into<SharedString>, fg: u32, bg: u32) -> Div {
         .rounded_full()
         .text_xs()
         .bg(rgb(bg))
-        .text_color(rgb(fg))
+        .text_color(rgb(filled_button_text_color(fg, bg)))
         .child(text.into())
 }
 
@@ -246,7 +252,12 @@ pub fn filter_preset_chip(
 ) -> Stateful<Div> {
     let palette = palette();
     let (fg, bg) = if active {
-        (palette.base, palette.blue)
+        // base on the blue fill is ~4.3:1; swap in a readable foreground
+        // through the same guard used by `pill` and the settings buttons.
+        (
+            filled_button_text_color(palette.base, palette.blue),
+            palette.blue,
+        )
     } else {
         (palette.subtext, palette.surface)
     };
@@ -709,5 +720,24 @@ mod tests {
         assert_eq!(trend_badge_text(&delta), "↑ +2.5pt 上昇");
         assert_eq!(trend_a11y_label("CPU", &delta), "CPU の推移 上昇 +2.5pt");
         assert_eq!(usage_severity(85.0), "高");
+    }
+
+    #[test]
+    fn filled_button_text_color_is_the_shared_wcag_guard() {
+        // pill / filter preset chip / settings active button all go through
+        // this helper: a readable foreground is chosen for every fill.
+        let palette = palette();
+        for (name, bg) in [
+            ("blue", palette.blue),
+            ("surface", palette.surface),
+            ("surface_hi", palette.surface_hi),
+        ] {
+            let fg = filled_button_text_color(palette.base, bg);
+            assert!(
+                contrast_ratio(fg, bg) >= WCAG_AA_NORMAL,
+                "{name} fill {bg:06x}: {fg:06x} is below {WCAG_AA_NORMAL}:1"
+            );
+        }
+        let _pill = pill("test", palette.base, palette.surface);
     }
 }
