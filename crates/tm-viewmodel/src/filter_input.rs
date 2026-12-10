@@ -184,7 +184,16 @@ impl FilterInput {
     ///
     /// Web ではブラウザの既定動作 → `input` 差分取り込みで同じ結果になるが、
     /// ネイティブではキーイベントをアプリ側で処理する必要があるため共有する。
+    /// 変換中は [`Self::unmark`] 相当（preedit 破棄・`Composing`）となり、
+    /// 確定文字列は変更しない。
     pub fn backspace(&mut self) -> EditOutcome {
+        // IME 変換中は確定済み文字列を一切変更しない。実 IME が Backspace を
+        // 処理するのが本来の経路だが、保険として preedit を破棄する。
+        // `replace_text` に委譲すると marked 範囲の文字が確定文字列へ取り込まれ,
+        // 変換中の文字列がフィルタへ漏れるため（R2-PLATFORM-06）。
+        if self.is_composing() {
+            return self.unmark();
+        }
         let selection = self.selection.clone();
         if selection.start != selection.end {
             return self.replace_text(Some(selection), "");
@@ -524,12 +533,17 @@ mod tests {
         assert_eq!(input.committed_text(), "日本語ab");
         assert_eq!(input.selection(), 5..5);
 
-        // 変換中は表示テキストの末尾 1 文字を消し、変換中状態を解除する
-        // （実 IME は変換中の Backspace を自分で処理するため、これは保険）。
+        // 変換中は preedit を破棄する unmark 相当にする。実 IME は
+        // 変換中の Backspace を自分で処理するため、これは保険経路であり、
+        // preedit を確定文字列としてフィルタへ漏らしてはならない（R2-PLATFORM-06）。
         input.replace_and_mark(None, "にほんご", None);
-        assert_eq!(input.backspace(), EditOutcome::Committed);
-        assert_eq!(input.committed_text(), "日本語abにほん");
+        assert_eq!(input.backspace(), EditOutcome::Composing);
+        assert_eq!(input.committed_text(), "日本語ab");
+        assert_eq!(input.text(), "日本語ab");
         assert!(!input.is_composing());
+        // 後続の Backspace は通常どおり確定文字列を削除する。
+        assert_eq!(input.backspace(), EditOutcome::Committed);
+        assert_eq!(input.text(), "日本語a");
     }
 
     #[test]
@@ -576,6 +590,21 @@ mod tests {
         // 丸め後の挿入位置 1 + "X" 1 = 2。テキスト長を超えない。
         assert_eq!(input.selection(), 2..2);
         assert!(input.selection().end <= input.utf16_len());
+    }
+
+    #[test]
+    fn backspace_during_composition_never_commits_preedit() {
+        let mut input = FilterInput::new();
+        input.replace_text(None, "abc");
+        input.replace_and_mark(Some(3..3), "にほんご", Some(1..3));
+        // 確定済み "abc" は残り、preedit だけが変換中範囲に入る。
+        assert_eq!(input.text(), "abcにほんご");
+        assert_eq!(input.committed_text(), "abc");
+        assert_eq!(input.backspace(), EditOutcome::Composing);
+        assert_eq!(input.committed_text(), "abc");
+        assert_eq!(input.text(), "abc");
+        assert_eq!(input.marked_range(), None);
+        assert_eq!(input.selection(), 3..3);
     }
 
     #[test]
