@@ -771,8 +771,13 @@ impl Dashboard {
     }
 
     /// Returns `true` for processes the UI must never signal.
+    ///
+    /// PID 0 is always a special target and the app never signals itself. PID 1
+    /// is protected only on Unix-like backends, matching the native probe's
+    /// `pid_one_is_init` rule: on Windows PID 1 is an ordinary process
+    /// (R2-PLATFORM-03).
     pub fn is_protected(&self, key: ProcessKey) -> bool {
-        if key.pid <= 1 {
+        if key.pid == 0 || (key.pid == 1 && pid_one_is_init_on(&self.platform.os)) {
             return true;
         }
         self.snapshot
@@ -1262,6 +1267,16 @@ fn clamp_interval(interval: Duration) -> Duration {
     interval.clamp(MIN_REFRESH_INTERVAL, MAX_REFRESH_INTERVAL)
 }
 
+/// Whether PID 1 denotes the init system on this backend (R2-PLATFORM-03).
+///
+/// Mirrors `tm-platform`'s `pid_one_is_init` decision. The platform label comes
+/// from `System::long_os_version()` (for example "Windows 11 Pro"), so the same
+/// case-insensitive Windows detection used by `Signal::supported_on_native_os`
+/// is applied here; every other backend keeps the conservative init rule.
+fn pid_one_is_init_on(os: &str) -> bool {
+    !os.to_ascii_lowercase().contains("windows")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1726,6 +1741,41 @@ mod tests {
             signal: Signal::Terminate,
         });
         assert!(dashboard.pending_kill().is_none());
+    }
+
+    /// R2-PLATFORM-03: PID 1 is init on Unix-like backends, an ordinary process
+    /// on Windows. The view-model must not be stricter than the native probe.
+    #[test]
+    fn pid_protection_matches_the_platform_pid_one_rule() {
+        let mut linux = Dashboard::new(PlatformInfo::native("Linux"), DEFAULT_REFRESH_INTERVAL);
+        linux.ingest(demo_snapshot(0));
+        assert!(linux.is_protected(ProcessKey::new(0, 0)));
+        assert!(linux.is_protected(ProcessKey::new(1, 0)));
+        assert!(!linux.is_protected(firefox_key()));
+
+        let mut windows = Dashboard::new(
+            PlatformInfo::native("Windows 11 Pro"),
+            DEFAULT_REFRESH_INTERVAL,
+        );
+        windows.ingest(demo_snapshot(0));
+        assert!(windows.is_protected(ProcessKey::new(0, 0)));
+        assert!(
+            !windows.is_protected(ProcessKey::new(1, 0)),
+            "Windows PID 1 is not init and must stay controllable"
+        );
+        assert!(!windows.is_protected(firefox_key()));
+
+        // Case-insensitive detection, matching Signal::supported_on_native_os.
+        let windows_lower = Dashboard::new(
+            PlatformInfo::native("windows server"),
+            DEFAULT_REFRESH_INTERVAL,
+        );
+        assert!(!windows_lower.is_protected(ProcessKey::new(1, 0)));
+
+        // The app itself stays protected on every backend.
+        let self_pid = linux.snapshot().unwrap().self_pid.unwrap();
+        assert!(linux.is_protected(ProcessKey::new(self_pid, 0)));
+        assert!(windows.is_protected(ProcessKey::new(self_pid, 0)));
     }
 
     #[test]
