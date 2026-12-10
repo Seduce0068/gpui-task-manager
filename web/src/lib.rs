@@ -95,6 +95,19 @@ fn publish_startup_error_dom() {
     }
 }
 
+/// GPUI のウィンドウ可視性を `tm_core` の表現へ写像する（R3 web wiring）。
+///
+/// `app/src/main.rs` と同じく 2 臂の明示 match とし、ワイルドカードは使わない。
+/// GPUI 側に第三の variant が追加されたらここでコンパイルエラーにして、
+/// 黙って `Visible` へ丸めることを防ぐ。gpui-kit の再公開を経由せず、
+/// 独立 crate の `gpui` (`gpui-pre`) を直接参照する。
+fn window_visibility_for(visibility: gpui::WindowVisibility) -> tm_core::WindowVisibility {
+    match visibility {
+        gpui::WindowVisibility::Visible => tm_core::WindowVisibility::Visible,
+        gpui::WindowVisibility::Hidden => tm_core::WindowVisibility::Hidden,
+    }
+}
+
 /// Returns `true` only when the application window was created successfully.
 #[cfg(target_family = "wasm")]
 fn run() -> bool {
@@ -120,7 +133,23 @@ fn run() -> bool {
         }
 
         let window_task = cx.open_window(WindowOptions::default(), |window, cx| {
-            cx.new(|cx| TaskManagerApp::new(window, cx))
+            // gpui_platform_web が document の visibilitychange を GPUI の
+            // WindowVisibility へ正規化済み（window.rs の
+            // register_visibility_change / document_visibility）。web-sys で
+            // 二重に購読すると真実源が分かれるため、初期値も変化もすべて
+            // GPUI の Window から取る。web には probe がないため、可視性は
+            // dashboard の表示状態だけへ渡す（agent 側伝播は別タスク）。
+            let initial_visibility = window_visibility_for(window.visibility());
+            cx.new(|cx| {
+                let app = TaskManagerApp::new(window, cx, initial_visibility);
+                // app/src/main.rs の on_window_closed と同じ Subscription
+                // パターン（detach）。view は cx.new 内で弱参照を保持する。
+                cx.observe_window_visibility(window, move |this, visibility, _window, cx| {
+                    this.apply_window_visibility(window_visibility_for(visibility), cx);
+                })
+                .detach();
+                app
+            })
         });
         cx.spawn(async move |_cx| {
             if let Err(error) = window_task.await {

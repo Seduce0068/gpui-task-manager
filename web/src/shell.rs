@@ -31,7 +31,7 @@ use tm_core::port::Section;
 use tm_core::redact::RedactionIdentifiers;
 use tm_core::{
     PlatformInfo, ProcessKey, ProcessSnapshot, ProcessStatus, SortDirection, SortKey, SystemProbe,
-    SystemSnapshot,
+    SystemSnapshot, WindowVisibility,
 };
 use tm_viewmodel::{
     Command, DEFAULT_REFRESH_INTERVAL, Dashboard, EditOutcome, Effect, FILTER_PRESETS, FilterInput,
@@ -219,7 +219,17 @@ pub struct TaskManagerApp {
 
 impl TaskManagerApp {
     /// Creates the shell. Live mode is selected by `?agent=` in the page URL.
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    ///
+    /// `initial_visibility` comes from GPUI's `Window::visibility()` (already
+    /// normalised from the document's `visibilitychange` by gpui-pre-web), so
+    /// the dashboard starts from the same truth as the window observer wired
+    /// in `lib.rs`. There is no probe in the browser, so this only sets
+    /// presentation state (R3 web wiring).
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        initial_visibility: WindowVisibility,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
@@ -266,10 +276,43 @@ impl TaskManagerApp {
             row_menu: None,
             menu_proof: MenuProof::None,
         };
+        // Align the dashboard with the window's already-normalised visibility
+        // before any sampler / DOM proof work starts (R3 web wiring).
+        app.apply_window_visibility(initial_visibility, cx);
         app.restore_settings();
         app.spawn_sampler(cx);
         app.sync_proof_dom();
         app
+    }
+
+    /// Applies a window-visibility change to the dashboard only (R3 web wiring).
+    ///
+    /// The browser has no `SystemProbe`, so visibility never reaches a sampler
+    /// or a snapshot: `snapshot.sampling` and the `sampling_ms=` DOM proof field
+    /// derived from `dashboard.effective_interval()` keep reflecting the agent's
+    /// data and are unchanged here. Propagating visibility to the agent is a
+    /// separate task. `Command::SetWindowVisibility` is effect-free; the
+    /// exhaustive match makes a future effect impossible to drop silently
+    /// (R2-C01). The equality guard keeps a redundant observer event from
+    /// forcing an extra frame.
+    pub fn apply_window_visibility(
+        &mut self,
+        visibility: WindowVisibility,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dashboard.window_visibility() == visibility {
+            return;
+        }
+        for effect in self
+            .dashboard
+            .apply(Command::SetWindowVisibility(visibility))
+        {
+            match effect {
+                Effect::SampleNow => {}
+                Effect::Signal { .. } => {}
+            }
+        }
+        cx.notify();
     }
 
     /// Starts the sampling loop at the currently configured interval.
@@ -3618,5 +3661,51 @@ mod tests {
             cgroup_group_text("demo.slice/system.service", 3),
             "demo.slice/system.service — 3 件"
         );
+    }
+
+    #[test]
+    fn web_visibility_observer_updates_dashboard_only() {
+        // 可視性は表示状態だけを変え、effect を出さない（probe / sampler / snapshot は無変更）。
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        assert_eq!(dashboard.window_visibility(), WindowVisibility::Visible);
+        for visibility in [WindowVisibility::Hidden, WindowVisibility::Visible] {
+            let effects = dashboard.apply(Command::SetWindowVisibility(visibility));
+            assert!(
+                effects.is_empty(),
+                "visibility must be effect-free: {effects:?}"
+            );
+            assert_eq!(dashboard.window_visibility(), visibility);
+        }
+
+        // Web に probe はないため `snapshot.sampling` 由来の実効間隔は変わらない。
+        // DOM proof の加法契約（既存キーの意味・並び）も壊さない。
+        let proof = proof_with_sampling("ticks=1;", Some(&tm_core::demo::demo_snapshot(0)), 2500);
+        assert!(proof.starts_with("ticks=1;power="), "{proof}");
+        assert!(proof.contains("sampling_ms=2500;"), "{proof}");
+
+        let lib = include_str!("lib.rs");
+        let shell = include_str!("shell.rs");
+        // lib.rs が GPUI の初期値と observer を detach で配線すること。
+        assert!(lib.contains(concat!("window.", "visibility()")));
+        assert!(lib.contains(concat!(".observe_window_", "visibility(")));
+        assert!(lib.contains(".detach()"));
+        // gpui-pre-web が正規化済みなので web-sys 直接購読はしない。
+        assert!(!lib.contains("VisibilityState"));
+        assert!(!lib.contains("add_event_listener"));
+        // 変換は 2 臂の明示 match（ワイルドカード禁止）。
+        let helper = lib
+            .split(concat!("fn window_visibility_", "for("))
+            .nth(1)
+            .expect("window_visibility_for must exist")
+            .split("\n}\n")
+            .next()
+            .expect("helper slice must end");
+        assert!(helper.contains(concat!("gpui::WindowVisibility::", "Visible")));
+        assert!(helper.contains(concat!("gpui::WindowVisibility::", "Hidden")));
+        assert!(!helper.contains("=> _"), "no wildcard conversion arm");
+        // shell.rs は dashboard へ Command を適用して notify するだけ。
+        assert!(shell.contains(concat!("Command::", "SetWindowVisibility(")));
+        assert!(shell.contains(concat!("dashboard.", "window_visibility()")));
+        assert!(shell.contains(concat!("cx.", "notify()")));
     }
 }
