@@ -22,7 +22,40 @@
         inset: 0;
         display: block;
       }
+      /* wasm 初期化が完了するまでは固定文言のみを表示する。
+         読み込み完了後に Rust が両ノードを削除する。 */
+      #tm-web-loading,
+      #tm-web-startup-error {
+        position: fixed;
+        inset: 0;
+        z-index: 10000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: #11111b;
+        color: #cdd6f4;
+        font: 14px/1.6 sans-serif;
+        text-align: center;
+      }
+      #tm-web-startup-error {
+        color: #ffd7d7;
+        background: #3a1f1f;
+      }
+      #tm-web-startup-error[hidden] {
+        display: none;
+      }
     </style>
   </head>
-  <body></body>
+  <body>
+    <!-- 読み込み中／初期化失敗の表示ノード。設定通知 (gpui-settings-notice) とは
+         別 ID で、DOM proof (body[data-gpui-proof]) も触らない。 -->
+    <div id="tm-web-loading" role="status" aria-live="polite">読み込み中…</div>
+    <div id="tm-web-startup-error" role="alert" hidden></div>
+    <noscript>
+      <div style="position:fixed;inset:0;z-index:10001;display:flex;align-items:center;justify-content:center;background:#11111b;color:#cdd6f4;font:14px/1.6 sans-serif;text-align:center">
+        このアプリは JavaScript を有効にする必要があります。ブラウザの設定で JavaScript を有効にしてから再読込してください。
+      </div>
+    </noscript>
+  </body>
 </html>
