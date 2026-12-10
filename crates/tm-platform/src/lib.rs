@@ -845,6 +845,17 @@ fn pid_is_protected(pid: u32, self_pid: u32, pid_one_is_init: bool) -> bool {
     pid == 0 || pid == self_pid || (pid_one_is_init && pid == 1)
 }
 
+/// Whether an observed start time may identify the process behind `key`.
+///
+/// Zero means "start time unknown": `sysinfo` reports 0 when it could not
+/// read the start time (on Windows the handle fields stay zero pre-epoch as
+/// well). A zero on either side must therefore never match — not even zero
+/// against zero — or a key and a process whose start times are both unknown
+/// would be treated as the same process and signalled.
+fn start_time_matches(expected_secs: u64, observed_secs: u64) -> bool {
+    expected_secs != 0 && observed_secs == expected_secs
+}
+
 /// Builds the capability description for a native probe (R2X-P8).
 ///
 /// `supports_network` / `supports_disks` mirror whether the corresponding
@@ -915,9 +926,9 @@ impl SystemProbe for NativeProbe {
         let Some(process) = self.system.process(sysinfo_pid) else {
             return Err(ControlError::NotFound);
         };
-        if process.start_time() != key.start_time_secs {
-            // The PID now belongs to a different process (or the start time
-            // could not be read); refuse to touch it.
+        if !start_time_matches(key.start_time_secs, process.start_time()) {
+            // The PID now belongs to a different process, or either start
+            // time is unknown (zero); refuse to touch it.
             return Err(ControlError::NotFound);
         }
 
@@ -1869,6 +1880,35 @@ mod tests {
             assert!(pid_is_protected(SELF, SELF, pid_one_is_init), "self");
             assert!(!pid_is_protected(2, SELF, pid_one_is_init), "ordinary PID");
         }
+    }
+
+    /// A zero start time means "unknown" on either side and must never
+    /// match, not even zero against zero: two unknown start times do not
+    /// prove that a recycled PID still belongs to the keyed process.
+    #[test]
+    fn start_time_zero_never_matches() {
+        assert!(!start_time_matches(0, 0), "zero against zero");
+        assert!(!start_time_matches(0, 1), "unknown expected");
+        assert!(!start_time_matches(1, 0), "unknown observed");
+        assert!(start_time_matches(1, 1), "same non-zero start time");
+        assert!(!start_time_matches(1, 2), "different start time");
+        assert!(!start_time_matches(2, 1), "different start time, reversed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn control_rejects_a_zero_start_time_key_for_a_live_process() {
+        let mut probe = NativeProbe::new().expect("native probe");
+        let mut child = ChildGuard::spawn();
+        assert_eq!(
+            probe.control(ProcessKey::new(child.pid(), 0), Signal::Terminate),
+            Err(ControlError::NotFound),
+            "a zero start time in the key must never be signalled"
+        );
+        assert!(
+            child.child.try_wait().expect("try_wait").is_none(),
+            "the child must still be running after a rejected signal"
+        );
     }
 
     /// R2X-P8 regression: capability flags must describe actual enumeration,
