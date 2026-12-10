@@ -1380,7 +1380,8 @@ impl TaskManagerApp {
                         palette().mantle
                     }))
                     .text_color(rgb(if active {
-                        palette().blue
+                        // Same guard as `widgets::pill`: light blue-on-surface is 3.18:1.
+                        filled_button_text_color(palette().blue, palette().surface)
                     } else {
                         palette().muted
                     }))
@@ -1509,7 +1510,7 @@ impl TaskManagerApp {
                                 palette().mantle
                             }))
                             .text_color(rgb(if self.dashboard.tree_view() {
-                                palette().blue
+                                filled_button_text_color(palette().blue, palette().surface)
                             } else {
                                 palette().muted
                             }))
@@ -1551,7 +1552,7 @@ impl TaskManagerApp {
                                 palette().mantle
                             }))
                             .text_color(rgb(if self.dashboard.details_visible() {
-                                palette().blue
+                                filled_button_text_color(palette().blue, palette().surface)
                             } else {
                                 palette().muted
                             }))
