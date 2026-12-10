@@ -28,7 +28,7 @@ pub fn card(title: impl Into<SharedString>, accent: u32, body: impl IntoElement)
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette().subtext))
+                        .text_color(rgb(on_fill_text_color(palette().subtext, palette().mantle)))
                         .child(title.into()),
                 ),
         )
@@ -95,10 +95,14 @@ pub fn kv(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Div
         .items_center()
         .gap_2()
         .text_xs()
-        .child(div().text_color(rgb(palette().muted)).child(label.into()))
         .child(
             div()
-                .text_color(rgb(palette().subtext))
+                .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .text_color(rgb(on_fill_text_color(palette().subtext, palette().mantle)))
                 .truncate()
                 .child(value.into()),
         )
@@ -109,7 +113,7 @@ pub fn section_title(title: &'static str) -> Div {
     div()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(palette().muted))
+        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
         .child(title)
 }
 
@@ -142,6 +146,6 @@ pub fn action_button(
             .on_click(on_click)
     } else {
         base.bg(rgb(palette().surface))
-            .text_color(rgb(palette().muted))
+            .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
     }
 }

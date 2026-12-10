@@ -335,4 +335,56 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn every_palette_colour_is_corrected_to_wcag_aa_on_every_surface() {
+        // Exhaustive computed check (no hard-coded ratios): every text token
+        // the shells can draw with, on every background token they draw on,
+        // in both variants, must clear AA once `on_fill_text_color` guards it.
+        // The shells apply exactly this guard at their text sites, so this
+        // enumeration is the contract those sites rely on.
+        let mut min_ratio = f64::INFINITY;
+        let mut min_pair = String::new();
+        for (variant, p) in [("DARK", &DARK), ("LIGHT", &LIGHT)] {
+            let foregrounds: [(&str, u32); 12] = [
+                ("base", p.base),
+                ("text", p.text),
+                ("subtext", p.subtext),
+                ("muted", p.muted),
+                ("dim", p.dim),
+                ("blue", p.blue),
+                ("green", p.green),
+                ("yellow", p.yellow),
+                ("red", p.red),
+                ("mauve", p.mauve),
+                ("teal", p.teal),
+                ("peach", p.peach),
+            ];
+            let backgrounds: [(&str, u32); 4] = [
+                ("base", p.base),
+                ("mantle", p.mantle),
+                ("surface", p.surface),
+                ("surface_hi", p.surface_hi),
+            ];
+            for (fg_name, fg) in foregrounds {
+                for (bg_name, bg) in backgrounds {
+                    let corrected = on_fill_text_color(fg, bg);
+                    let ratio = contrast_ratio(corrected, bg);
+                    if ratio < min_ratio {
+                        min_ratio = ratio;
+                        min_pair = format!("{variant} {fg_name} on {bg_name}");
+                    }
+                    assert!(
+                        ratio >= WCAG_AA_NORMAL,
+                        "{variant} {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}): \
+                         guarded {corrected:06x} gives {ratio:.2}:1"
+                    );
+                }
+            }
+        }
+        assert!(
+            min_ratio >= WCAG_AA_NORMAL,
+            "weakest corrected pair {min_pair} is {min_ratio:.2}:1"
+        );
+    }
 }
