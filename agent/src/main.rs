@@ -25,6 +25,8 @@
 mod args;
 mod auth;
 mod http;
+#[allow(dead_code)]
+mod private_dir;
 mod telemetry;
 
 use std::io::{self, Write};
