@@ -837,7 +837,7 @@ impl TaskManagerApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child(format!("{} · {}", summary.hostname, summary.kernel)),
                     )
                     .when(self.demo_mode, |this| {
@@ -929,13 +929,19 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(usage_color(summary.cpu_total)))
+                                .text_color(rgb(on_fill_text_color(
+                                    usage_color(summary.cpu_total),
+                                    palette().mantle,
+                                )))
                                 .child(format::format_percent(summary.cpu_total)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child(format!("{} コア{}", summary.cores.len(), frequency)),
                         ),
                 )
@@ -958,7 +964,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child(format!(
                             "Load {}",
                             format::format_load_average(summary.load)
@@ -982,12 +988,24 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(usage_color(summary.mem_percent)))
+                                .text_color(rgb(on_fill_text_color(
+                                    usage_color(summary.mem_percent),
+                                    palette().mantle,
+                                )))
                                 .child(format::format_percent(summary.mem_percent)),
                         )
-                        .child(div().text_xs().text_color(rgb(palette().muted)).child(
-                            format::format_used_of_total(summary.mem_used, summary.mem_total),
-                        )),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
+                                .child(format::format_used_of_total(
+                                    summary.mem_used,
+                                    summary.mem_total,
+                                )),
+                        ),
                 )
                 .child(metric_bar(
                     summary.mem_percent,
@@ -997,7 +1015,7 @@ impl TaskManagerApp {
                     h_flex()
                         .justify_between()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child("スワップ")
                         .child(format::format_used_of_total(
                             summary.swap_used,
@@ -1014,7 +1032,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child(format!(
                             "空き {}",
                             format::format_bytes(
@@ -1040,13 +1058,19 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(palette().teal))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().teal,
+                                    palette().mantle,
+                                )))
                                 .child(format::format_rate(summary.rx_rate)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child("受信"),
                         ),
                 )
@@ -1063,13 +1087,19 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(palette().peach))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().peach,
+                                    palette().mantle,
+                                )))
                                 .child(format::format_rate(summary.tx_rate)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child("送信"),
                         ),
                 )
@@ -1094,7 +1124,7 @@ impl TaskManagerApp {
                         h_flex()
                             .justify_between()
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child(disk.mount.clone())
                             .child(format!("{:.0}%", disk.percent)),
                     )
@@ -1184,7 +1214,7 @@ impl TaskManagerApp {
             if composing_active {
                 field_children.push(
                     div()
-                        .text_color(rgb(palette().blue))
+                        .text_color(rgb(on_fill_text_color(palette().blue, palette().base)))
                         .underline()
                         .child(composing),
                 );
@@ -1223,7 +1253,7 @@ impl TaskManagerApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
                     .child("検索"),
             )
             .child(
@@ -1234,7 +1264,7 @@ impl TaskManagerApp {
                     .min_w_0()
                     .text_sm()
                     .text_color(rgb(if field_is_empty {
-                        palette().dim
+                        on_fill_text_color(palette().dim, palette().base)
                     } else {
                         palette().text
                     }))
@@ -1245,7 +1275,7 @@ impl TaskManagerApp {
                 this.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().blue))
+                        .text_color(rgb(on_fill_text_color(palette().blue, palette().base)))
                         .child(if composing_active { "変換中" } else { "▌" }),
                 )
                 .child(
@@ -1316,7 +1346,7 @@ impl TaskManagerApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child(format!(
                         "並び: {} {}",
                         sort.key.label(),
@@ -1346,7 +1376,7 @@ impl TaskManagerApp {
                         // browser shell's filled buttons do.
                         filled_button_text_color(palette().blue, palette().surface)
                     } else {
-                        palette().muted
+                        on_fill_text_color(palette().muted, palette().mantle)
                     }))
                     .hover(|style| {
                         style
@@ -1366,7 +1396,7 @@ impl TaskManagerApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child(format!(
                         "表示 {} / 全 {} 件",
                         summary.visible_count, summary.process_count
@@ -1401,9 +1431,9 @@ impl TaskManagerApp {
                 .cursor_pointer()
                 .text_xs()
                 .text_color(rgb(if active {
-                    palette().blue
+                    on_fill_text_color(palette().blue, palette().mantle)
                 } else {
-                    palette().muted
+                    on_fill_text_color(palette().muted, palette().mantle)
                 }))
                 .hover(|style| style.text_color(rgb(palette().text)))
                 .on_click(cx.listener(move |this, _event, window, cx| {
@@ -1586,7 +1616,7 @@ impl TaskManagerApp {
                                 .text_color(rgb(if selected {
                                     palette().text
                                 } else {
-                                    palette().subtext
+                                    on_fill_text_color(palette().subtext, palette().surface)
                                 }))
                                 .max_w(px(200.0))
                                 .truncate()
@@ -1595,7 +1625,10 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().dim))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().dim,
+                                    palette().surface,
+                                )))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1608,28 +1641,34 @@ impl TaskManagerApp {
                         .text_sm()
                         // `f32::min(NaN, 100.0)` returns 100.0 (red) while the
                         // label shows 0.0%; usage_color already handles NaN.
-                        .text_color(rgb(usage_color(cpu)))
+                        .text_color(rgb(on_fill_text_color(usage_color(cpu), palette().surface)))
                         .child(format::format_cpu_percent(cpu)),
                 )
                 .child(
                     div()
                         .w(px(COL_MEMORY))
                         .text_sm()
-                        .text_color(rgb(palette().subtext))
+                        .text_color(rgb(on_fill_text_color(
+                            palette().subtext,
+                            palette().surface,
+                        )))
                         .child(format::format_bytes(memory)),
                 )
                 .child(
                     div()
                         .w(px(COL_PID))
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
                         .child(pid.to_string()),
                 )
                 .child(
                     div()
                         .w(px(COL_USER))
                         .text_xs()
-                        .text_color(rgb(palette().subtext))
+                        .text_color(rgb(on_fill_text_color(
+                            palette().subtext,
+                            palette().surface,
+                        )))
                         .truncate()
                         .child(user),
                 )
@@ -1642,7 +1681,7 @@ impl TaskManagerApp {
                     div()
                         .w(px(COL_THREADS))
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
                         .child(
                             threads
                                 .map(|threads| threads.to_string())
@@ -1688,7 +1727,10 @@ impl TaskManagerApp {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().muted))
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().muted,
+                                        palette().mantle,
+                                    )))
                                     .child(format!("PID {}", process.key.pid)),
                             ),
                     )
@@ -1718,7 +1760,7 @@ impl TaskManagerApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child("コマンド"),
                     )
                     .child(
@@ -1813,7 +1855,10 @@ impl TaskManagerApp {
                             this.child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().yellow))
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().yellow,
+                                        palette().mantle,
+                                    )))
                                     .child("この OS では一時停止 / 再開は利用できません"),
                             )
                         },
@@ -1822,7 +1867,10 @@ impl TaskManagerApp {
                         this.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().yellow))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().yellow,
+                                    palette().mantle,
+                                )))
                                 .child("この環境は読み取り専用です（デモ / ブラウザ）"),
                         )
                     })
@@ -1830,7 +1878,10 @@ impl TaskManagerApp {
                         this.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().yellow))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().yellow,
+                                    palette().mantle,
+                                )))
                                 .child("PID 1 と自分自身は保護されています"),
                         )
                     });
@@ -1839,7 +1890,7 @@ impl TaskManagerApp {
                 content = content.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child("行を選択すると詳細を表示します"),
                 );
             }
@@ -1852,7 +1903,7 @@ impl TaskManagerApp {
             content = content.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("cgroup 情報なし"),
             );
         } else {
@@ -1875,7 +1926,7 @@ impl TaskManagerApp {
             content = content.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("センサーなし"),
             );
         } else {
@@ -1950,28 +2001,40 @@ impl TaskManagerApp {
             .items_center()
             .gap_2()
             .text_xs()
-            .text_color(rgb(palette().muted))
+            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
             .child(platform)
-            .child(div().text_color(rgb(palette().dim)).child("|"))
+            .child(
+                div()
+                    .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
+                    .child("|"),
+            )
             .child(if summary.paused {
                 "一時停止中".to_string()
             } else {
                 format!("更新間隔 {} ms", summary.interval_ms)
             })
-            .child(div().text_color(rgb(palette().dim)).child("|"))
+            .child(
+                div()
+                    .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
+                    .child("|"),
+            )
             .child(match summary.sampled_at {
                 Some(sampled_at) => format!("最終更新 {}", format_clock(sampled_at.as_secs())),
                 None => "最終更新 —".to_string(),
             })
-            .child(div().text_color(rgb(palette().dim)).child("|"))
+            .child(
+                div()
+                    .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
+                    .child("|"),
+            )
             .child(power_summary_text(self.dashboard.snapshot()));
         let right = match status {
             Some(status) => div()
                 .text_xs()
                 .text_color(rgb(if status.is_error {
-                    palette().red
+                    on_fill_text_color(palette().red, palette().mantle)
                 } else {
-                    palette().green
+                    on_fill_text_color(palette().green, palette().mantle)
                 }))
                 .truncate()
                 // Status text may carry probe/control errors with local paths
@@ -1980,12 +2043,12 @@ impl TaskManagerApp {
                 .into_any_element(),
             None if self.filter_editing => div()
                 .text_xs()
-                .text_color(rgb(palette().blue))
+                .text_color(rgb(on_fill_text_color(palette().blue, palette().mantle)))
                 .child("日本語 IME 入力可（変換中は青+下線）· Enter で終了 · Esc で解除")
                 .into_any_element(),
             None => div()
                 .text_xs()
-                .text_color(rgb(palette().dim))
+                .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
                 .child("↑↓ 選択 · Space 一時停止 · Ctrl+F 検索 · Ctrl+K 終了 · F1 ヘルプ")
                 .into_any_element(),
         };
@@ -2074,7 +2137,7 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                                 .child("コマンド（対象確認用）"),
                         )
                         .child(
@@ -2088,7 +2151,7 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                                 .child(
                                     format!(
                                         "{} Enter でキャンセル、Ctrl+Enter または「実行」ボタンで確定します。",
@@ -2100,7 +2163,7 @@ impl TaskManagerApp {
                             this.child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().yellow))
+                                    .text_color(rgb(on_fill_text_color(palette().yellow, palette().mantle)))
                                     .child("この OS では「終了」も強制終了 (taskkill /F) として実行されます。"),
                             )
                         })
@@ -2406,7 +2469,12 @@ fn overlay_text(message: impl Into<String>, color: u32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(div().text_sm().text_color(rgb(color)).child(message.into()))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(on_fill_text_color(color, palette().base)))
+                .child(message.into()),
+        )
 }
 
 fn status_color(status: ProcessStatus) -> u32 {
