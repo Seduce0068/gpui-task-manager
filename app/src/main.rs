@@ -27,6 +27,8 @@
 #![forbid(unsafe_code)]
 
 mod app;
+#[allow(dead_code)]
+mod private_dir;
 mod settings;
 mod theme;
 mod ui;
