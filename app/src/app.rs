@@ -476,8 +476,21 @@ impl TaskManagerApp {
             tree_view: self.dashboard.tree_view(),
             theme: crate::theme::theme(),
         };
-        if let Err(error) = crate::settings::save(&settings) {
-            eprintln!("gpui-task-manager: 設定を保存できません: {error}");
+        match crate::settings::save(&settings) {
+            Ok(()) => {
+                if crate::settings::take_save_conflict() {
+                    eprintln!(
+                        "gpui-task-manager: {}",
+                        crate::settings::NOTICE_SAVE_CONFLICT
+                    );
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "gpui-task-manager: {} ({error})",
+                    crate::settings::NOTICE_SAVE_FAILED
+                );
+            }
         }
     }
 
