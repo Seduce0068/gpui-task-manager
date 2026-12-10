@@ -89,6 +89,8 @@ fn main() {
             ..Default::default()
         };
 
+        // gpui-kit 0.13 made `open_window` asynchronous and returns a task;
+        // log failures instead of panicking via `expect`.
         gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| app::TaskManagerApp::new(cx, demo, redact));
             view.update(cx, |this, cx| this.start(cx));
@@ -96,7 +98,7 @@ fn main() {
             focus_handle.focus(window, cx);
             view
         })
-        .expect("failed to open the task manager window");
+        .detach_and_log_err(cx);
 
         cx.activate(true);
     });
