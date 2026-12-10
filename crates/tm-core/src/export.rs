@@ -111,7 +111,9 @@ pub fn snapshot_to_csv(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_>
 /// [`crate::WIRE_SCHEMA_VERSION`]. Field names and enum spellings match serde's
 /// representation of the model types, so consumers can parse both the live
 /// endpoint and an exported file with the same struct. Non-finite `f32` values
-/// are replaced with `0.0` because JSON has no `NaN` / `Infinity` literals.
+/// are replaced with `0.0` because JSON has no `NaN` / `Infinity` literals, and
+/// `-0.0` is normalised to `0.0`; negative finite values (e.g. a below-zero
+/// sensor temperature) are preserved as-is.
 pub fn snapshot_to_json(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_>) -> String {
     let snap = redact_for_export(snapshot, ids);
     let mut out = String::with_capacity(2_048 + snap.processes.len() * 512);
@@ -391,7 +393,15 @@ fn push_display<T: std::fmt::Display>(out: &mut String, value: T) {
 }
 
 fn push_f32(out: &mut String, value: f32) {
-    push_display(out, crate::normalise_percent(value));
+    // Only non-finite values and `-0.0` (`value == 0.0` covers both zero
+    // signs) are normalised; negative finite values such as below-zero sensor
+    // temperatures keep their sign.
+    let value = if value.is_finite() && value != 0.0 {
+        value
+    } else {
+        0.0
+    };
+    push_display(out, value);
 }
 
 fn push_optional<T>(out: &mut String, value: Option<T>, push: fn(&mut String, T)) {
@@ -898,6 +908,34 @@ mod tests {
         let mut escaped = String::new();
         push_json_string(&mut escaped, "tab\tnewline\nquote\"backslash\\");
         assert_eq!(escaped, "\"tab\\tnewline\\nquote\\\"backslash\\\\\"");
+    }
+
+    #[test]
+    fn json_preserves_negative_temperatures_and_only_normalises_non_finite_and_negative_zero() {
+        // Spec change: `push_f32` no longer routes through
+        // `normalise_percent`, which clamped every negative value to zero and
+        // silently turned a -5°C sensor reading into 0.
+        let mut snapshot = SystemSnapshot::default();
+        snapshot.cpu.per_core_percent = vec![-0.0, -1.5, f32::INFINITY];
+        snapshot.components.push(crate::model::ComponentSnapshot {
+            label: "sensor".into(),
+            temperature_c: Some(-5.0),
+            max_c: Some(-0.0),
+            critical_c: Some(f32::NAN),
+        });
+        let json = snapshot_to_json(&snapshot, &secret_ids());
+        assert_well_formed_json(&json);
+        assert!(json.contains("\"temperature_c\": -5"), "{json}");
+        assert!(json.contains("\"max_c\": 0"), "{json}");
+        assert!(json.contains("\"critical_c\": 0"), "{json}");
+        assert!(
+            json.contains("\"per_core_percent\": [0, -1.5, 0]"),
+            "{json}"
+        );
+        assert!(
+            !json.contains("-0"),
+            "negative zero must not be exported: {json}"
+        );
     }
 
     #[test]
