@@ -46,8 +46,8 @@
 //! write back into the UI so the next diff is computed against fresh state.
 //! Unknown fields and the highest `version` always come from the re-read value.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tm_viewmodel::{
     CORRUPT_BACKUP_LIMIT, MAX_SETTINGS_BYTES, Settings, SettingsDocument, merged_map_with_baseline,
