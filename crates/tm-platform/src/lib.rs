@@ -701,13 +701,15 @@ fn pid_is_protected(pid: u32, self_pid: u32, pid_one_is_init: bool) -> bool {
 /// `supports_network` / `supports_disks` mirror whether the corresponding
 /// collector could be created. A failed collector therefore reports both an
 /// empty section and `false`, which makes "supported but empty" distinguishable
-/// from "collection unavailable" for callers. Process-control capability — and
-/// with it the per-signal contract in `tm-core` — is always available for a
-/// native probe.
+/// from "collection unavailable" for callers, and recovers to `true` when the
+/// delayed retry succeeds (R2-PLATFORM-01). Process control follows the compiled
+/// target: only Unix and Windows have a working `control_process` branch, so
+/// other targets must not advertise a capability they cannot honour
+/// (R2-PLATFORM-09).
 fn native_platform_info(os: String, supports_network: bool, supports_disks: bool) -> PlatformInfo {
     PlatformInfo {
         os,
-        supports_process_control: true,
+        supports_process_control: cfg!(any(unix, windows)),
         supports_network,
         supports_disks,
         is_demo: false,
@@ -1139,6 +1141,25 @@ mod tests {
         );
     }
 
+    /// R2-PLATFORM-09: the advertised process-control capability must match
+    /// the compiled `control_process` backend.
+    #[test]
+    fn process_control_capability_follows_the_compiled_backend() {
+        let info = native_platform_info("Test OS".to_string(), true, true);
+        assert_eq!(info.supports_process_control, cfg!(any(unix, windows)));
+        for signal in [
+            Signal::Terminate,
+            Signal::Kill,
+            Signal::Stop,
+            Signal::Continue,
+        ] {
+            assert_eq!(
+                info.supports_signal(signal),
+                cfg!(any(unix, windows)) && signal.supported_on_native_os(&info.os)
+            );
+        }
+    }
+
     /// R2-PLATFORM-02: the embedded plan follows the shell-reported window
     /// state instead of hard-coding `Visible`.
     #[test]
@@ -1187,7 +1208,7 @@ mod tests {
     fn platform_info_describes_the_native_backend() {
         let probe = NativeProbe::new().expect("native probe");
         let info = probe.platform_info();
-        assert!(info.supports_process_control);
+        assert_eq!(info.supports_process_control, cfg!(any(unix, windows)));
         // R2X-P8: the flags follow what this probe could actually enumerate.
         assert_eq!(info.supports_network, probe.networks.is_some());
         assert_eq!(info.supports_disks, probe.disks.is_some());
@@ -1613,19 +1634,23 @@ mod tests {
     }
 
     /// R2X-P8 regression: capability flags must describe actual enumeration,
-    /// while process control and the demo flag stay fixed.
+    /// independently of the process-control backend and the demo flag.
     #[test]
     fn native_capability_flags_distinguish_empty_from_unavailable() {
         for (network, disks) in [(true, true), (true, false), (false, true), (false, false)] {
             let info = native_platform_info("Linux".to_string(), network, disks);
             assert_eq!(info.supports_network, network);
             assert_eq!(info.supports_disks, disks);
-            assert!(info.supports_process_control);
+            assert_eq!(info.supports_process_control, cfg!(any(unix, windows)));
             assert!(!info.is_demo);
-            // Signal capability is owned by tm-core and must be unaffected by
-            // a collector failure (existing contract).
-            assert!(info.supports_signal(Signal::Terminate));
-            assert!(info.supports_signal(Signal::Stop));
+            assert_eq!(
+                info.supports_signal(Signal::Terminate),
+                info.supports_process_control
+            );
+            assert_eq!(
+                info.supports_signal(Signal::Stop),
+                info.supports_process_control
+            );
         }
     }
 
