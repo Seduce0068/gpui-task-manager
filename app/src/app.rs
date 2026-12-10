@@ -143,6 +143,13 @@ struct DiskRow {
 pub struct TaskManagerApp {
     dashboard: Dashboard,
     probe: SharedProbe,
+    /// Lock-free share of the native probe's window-visibility cell.
+    ///
+    /// Captured from the concrete `NativeProbe` before it is boxed behind
+    /// `dyn SystemProbe`, so `apply_window_visibility` is one atomic store
+    /// and never takes `probe`'s mutex on the UI thread. `None` for the
+    /// demo / failed backends, which have no native cell to update.
+    window_visibility_handle: Option<tm_platform::WindowVisibilityHandle>,
     sampling_in_flight: bool,
     filter_editing: bool,
     /// 絞り込み欄の編集状態（IME の未確定文字列を含む）。
@@ -192,12 +199,16 @@ impl TaskManagerApp {
             // Read-only and non-demo: no data, no process control, no DEMO badge.
             BackendInit::Failed(_) => PlatformInfo::native_read_only("収集不可"),
         };
+        let mut window_visibility_handle: Option<tm_platform::WindowVisibilityHandle> = None;
         let probe: Option<Box<dyn SystemProbe>> = match backend {
             BackendInit::Demo => Some(Box::new(DemoProbe::new())),
             BackendInit::Native(mut probe) => {
                 // Set before boxing: `init_native_visibility` is a concrete
                 // probe decision here, not a trait-object call.
                 init_native_visibility(&mut probe);
+                // Share the visibility cell before boxing so later updates
+                // need no lock on the boxed trait object.
+                window_visibility_handle = Some(probe.window_visibility_handle());
                 Some(Box::new(probe))
             }
             BackendInit::Failed(_) => None,
@@ -240,6 +251,7 @@ impl TaskManagerApp {
         Self {
             dashboard,
             probe: Arc::new(Mutex::new(probe)),
+            window_visibility_handle,
             sampling_in_flight: false,
             filter_editing: false,
             filter_input: FilterInput::new(),
@@ -266,27 +278,24 @@ impl TaskManagerApp {
     }
 
     /// Applies one window-visibility value to every consumer in a fixed order:
-    /// the probe (under the shared lock) first, then the dashboard, then a
+    /// the probe's shared atomic cell first, then the dashboard, then a
     /// repaint. Used for both the initial GPUI value and every observer event.
     ///
     /// `Command::SetWindowVisibility` is effect-free, so the returned effect
     /// list is intentionally discarded here; the startup loop in `new` still
     /// checks effects explicitly so a future effect is never silently lost
-    /// (R2-C01). The lock guard is scoped to the in-memory setter only — no
-    /// `/proc` read or UI work happens while the probe is locked.
+    /// (R2-C01). The probe update is a lock-free atomic store through the
+    /// captured [`tm_platform::WindowVisibilityHandle`]: the UI thread never
+    /// takes the probe mutex, so a visibility event cannot wait behind a
+    /// background sample. The demo / failed backends have no handle and only
+    /// the dashboard is updated.
     pub fn apply_window_visibility(
         &mut self,
         visibility: tm_core::WindowVisibility,
         cx: &mut Context<Self>,
     ) {
-        {
-            let mut guard = self
-                .probe
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(probe) = guard.as_mut() {
-                probe.set_window_visibility(visibility);
-            }
+        if let Some(handle) = &self.window_visibility_handle {
+            handle.set_window_visibility(visibility);
         }
         let _ = self
             .dashboard
@@ -2994,6 +3003,10 @@ mod tests {
             .next()
             .expect("new() slice must end");
         assert!(new_fn.contains("init_native_visibility(&mut probe);"));
+        assert!(
+            new_fn.contains("probe.window_visibility_handle()"),
+            "new() must capture the lock-free visibility handle before boxing"
+        );
         assert!(new_fn.contains("Command::SetWindowVisibility(startup_window_visibility())"));
     }
 
@@ -3010,7 +3023,7 @@ mod tests {
             .split("fn debug_save_settings_once")
             .next()
             .expect("helper slice must end");
-        let probe_needle = concat!("probe.", "set_window_visibility(visibility)");
+        let probe_needle = concat!("handle.", "set_window_visibility(visibility)");
         let command_needle = concat!("Command::Set", "WindowVisibility(visibility)");
         let probe = helper.find(probe_needle).expect("probe setter");
         let command = helper.find(command_needle).expect("dashboard command");
@@ -3018,6 +3031,12 @@ mod tests {
         assert!(
             probe < command && command < notify,
             "probe -> dashboard -> notify: {helper}"
+        );
+        // The UI thread must never take the probe mutex for a visibility
+        // change: the update is a single atomic store through the handle.
+        assert!(
+            !helper.contains(".lock()"),
+            "apply_window_visibility must stay lock-free: {helper}"
         );
 
         // The command is effect-free, so the same value reaches the dashboard

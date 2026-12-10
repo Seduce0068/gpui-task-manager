@@ -69,6 +69,8 @@
 #![deny(missing_docs)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
@@ -220,6 +222,51 @@ impl<T> RetryableCollector<T> {
     }
 }
 
+/// Stored form of [`WindowVisibility`] inside the shared atomic.
+const VISIBILITY_VISIBLE: u8 = 0;
+/// Stored form of [`WindowVisibility`] inside the shared atomic.
+const VISIBILITY_HIDDEN: u8 = 1;
+
+fn encode_window_visibility(visibility: WindowVisibility) -> u8 {
+    match visibility {
+        WindowVisibility::Visible => VISIBILITY_VISIBLE,
+        WindowVisibility::Hidden => VISIBILITY_HIDDEN,
+    }
+}
+
+fn decode_window_visibility(value: u8) -> WindowVisibility {
+    match value {
+        VISIBILITY_HIDDEN => WindowVisibility::Hidden,
+        // Every other stored value (including the default) is Visible, which
+        // is also `WindowVisibility::default()`.
+        _ => WindowVisibility::Visible,
+    }
+}
+
+/// A cloneable, lock-free handle to a [`NativeProbe`]'s window visibility.
+///
+/// The shell keeps one handle next to its `Arc<Mutex<...>>` probe slot so a
+/// visibility change on the UI thread is a single atomic store: it never
+/// waits for a background sample that is holding the probe mutex, and the
+/// next snapshot built on the sampling thread observes the new value.
+#[derive(Clone, Debug)]
+pub struct WindowVisibilityHandle {
+    value: Arc<AtomicU8>,
+}
+
+impl WindowVisibilityHandle {
+    /// The visibility most recently stored through the probe or any handle.
+    pub fn get(&self) -> WindowVisibility {
+        decode_window_visibility(self.value.load(Ordering::Relaxed))
+    }
+
+    /// Stores `visibility` without taking any lock.
+    pub fn set_window_visibility(&self, visibility: WindowVisibility) {
+        self.value
+            .store(encode_window_visibility(visibility), Ordering::Relaxed);
+    }
+}
+
 /// Native [`SystemProbe`] backed by `sysinfo` and `rustix`.
 ///
 /// The probe keeps one `sysinfo::System` alive across samples: `sysinfo` derives
@@ -233,8 +280,10 @@ pub struct NativeProbe {
     disks: RetryableCollector<Disks>,
     users: RetryableCollector<Users>,
     /// Window visibility reported by the shell; used for the sampling plan
-    /// embedded in each snapshot (R2-PLATFORM-02).
-    window_visibility: WindowVisibility,
+    /// embedded in each snapshot (R2-PLATFORM-02). Behind an `Arc<AtomicU8>`
+    /// so the UI thread can update it through a [`WindowVisibilityHandle`]
+    /// with `&self` and no probe lock.
+    window_visibility: Arc<AtomicU8>,
     hostname: Option<String>,
     os_name: Option<String>,
     kernel_version: Option<String>,
@@ -296,7 +345,9 @@ impl NativeProbe {
             ),
             disks: RetryableCollector::from_option(Disks::new_with_refreshed_list().ok(), now),
             users: RetryableCollector::from_option(Users::new_with_refreshed_list().ok(), now),
-            window_visibility: WindowVisibility::Visible,
+            window_visibility: Arc::new(AtomicU8::new(encode_window_visibility(
+                WindowVisibility::Visible,
+            ))),
             hostname,
             os_name,
             kernel_version,
@@ -389,7 +440,7 @@ impl NativeProbe {
         let power = self.power_snapshot();
         // The shell reports its window state; a hidden window must be able to
         // select the background plan on the production path (R2-PLATFORM-02).
-        let sampling = recommended_sampling_plan(&power, self.window_visibility);
+        let sampling = recommended_sampling_plan(&power, self.window_visibility());
         let snapshot = SystemSnapshot {
             sampled_at: now_millis(),
             hostname: self.hostname.clone(),
@@ -640,12 +691,28 @@ impl NativeProbe {
     /// [`Self::set_window_visibility`] so a hidden window actually selects the
     /// background plan in the production sampling path (R2-PLATFORM-02).
     pub fn window_visibility(&self) -> WindowVisibility {
-        self.window_visibility
+        decode_window_visibility(self.window_visibility.load(Ordering::Relaxed))
     }
 
     /// Updates the window visibility used for subsequent snapshot plans.
-    pub fn set_window_visibility(&mut self, visibility: WindowVisibility) {
-        self.window_visibility = visibility;
+    ///
+    /// Takes `&self`: the value lives in an atomic, so a caller holding only
+    /// a shared reference (or a [`WindowVisibilityHandle`]) updates it without
+    /// excluding a concurrent sample.
+    pub fn set_window_visibility(&self, visibility: WindowVisibility) {
+        self.window_visibility
+            .store(encode_window_visibility(visibility), Ordering::Relaxed);
+    }
+
+    /// A lock-free handle sharing this probe's window-visibility cell.
+    ///
+    /// Cloning the handle lets the UI thread report visibility changes while
+    /// a sample is running on the background executor, with no mutex on the
+    /// UI path at all.
+    pub fn window_visibility_handle(&self) -> WindowVisibilityHandle {
+        WindowVisibilityHandle {
+            value: Arc::clone(&self.window_visibility),
+        }
     }
 
     /// Chooses the sampling interval for the current power state (R1-I11).
@@ -926,8 +993,8 @@ impl SystemProbe for NativeProbe {
 
     fn set_window_visibility(&mut self, visibility: WindowVisibility) {
         // UFCS is required here: the inherent `NativeProbe` setter has the same
-        // name, so an unqualified call would recurse into this trait method
-        // instead of updating the field (R3-A).
+        // name and takes `&self`, so an unqualified call would recurse into
+        // this trait method instead of storing into the atomic (R3-A).
         NativeProbe::set_window_visibility(self, visibility);
     }
 }
@@ -1440,6 +1507,28 @@ mod tests {
 
         probe.set_window_visibility(WindowVisibility::Visible);
         assert_eq!(probe.window_visibility(), WindowVisibility::Visible);
+    }
+
+    #[test]
+    fn window_visibility_handle_updates_the_probe_through_a_shared_reference() {
+        // The handle exists so the UI thread never locks the probe: every
+        // write below goes through `&self` (inherent setter or cloned
+        // handle) while no exclusive borrow of the probe is held.
+        let probe = NativeProbe::new().expect("native probe");
+        let shared: &NativeProbe = &probe;
+        assert_eq!(shared.window_visibility(), WindowVisibility::Visible);
+
+        shared.set_window_visibility(WindowVisibility::Hidden);
+        assert_eq!(probe.window_visibility(), WindowVisibility::Hidden);
+
+        let handle = probe.window_visibility_handle();
+        let cloned = handle.clone();
+        assert_eq!(cloned.get(), WindowVisibility::Hidden);
+        cloned.set_window_visibility(WindowVisibility::Visible);
+        assert_eq!(probe.window_visibility(), WindowVisibility::Visible);
+        assert_eq!(handle.get(), WindowVisibility::Visible);
+        handle.set_window_visibility(WindowVisibility::Hidden);
+        assert_eq!(shared.window_visibility(), WindowVisibility::Hidden);
     }
 
     #[test]
