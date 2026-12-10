@@ -100,6 +100,9 @@ pub struct NativeProbe {
     networks: Option<Networks>,
     disks: Option<Disks>,
     users: Option<Users>,
+    /// Window visibility reported by the shell; used for the sampling plan
+    /// embedded in each snapshot (R2-PLATFORM-02).
+    window_visibility: WindowVisibility,
     hostname: Option<String>,
     os_name: Option<String>,
     kernel_version: Option<String>,
@@ -156,6 +159,7 @@ impl NativeProbe {
             networks: Networks::new_with_refreshed_list().ok(),
             disks: Disks::new_with_refreshed_list().ok(),
             users: Users::new_with_refreshed_list().ok(),
+            window_visibility: WindowVisibility::Visible,
             hostname,
             os_name,
             kernel_version,
@@ -234,7 +238,9 @@ impl NativeProbe {
         // One power read feeds both the snapshot and its sampling plan: two
         // sysfs reads could straddle a state change and disagree.
         let power = self.power_snapshot();
-        let sampling = recommended_sampling_plan(&power, WindowVisibility::Visible);
+        // The shell reports its window state; a hidden window must be able to
+        // select the background plan on the production path (R2-PLATFORM-02).
+        let sampling = recommended_sampling_plan(&power, self.window_visibility);
         let snapshot = SystemSnapshot {
             sampled_at: now_millis(),
             hostname: self.hostname.clone(),
@@ -478,12 +484,27 @@ impl NativeProbe {
         group_by_cgroup(&self.cgroup_memberships())
     }
 
+    /// Window visibility used by the sampling plan embedded in snapshots.
+    ///
+    /// Defaults to [`WindowVisibility::Visible`] so existing shells keep their
+    /// cadence; a shell that tracks its window state calls
+    /// [`Self::set_window_visibility`] so a hidden window actually selects the
+    /// background plan in the production sampling path (R2-PLATFORM-02).
+    pub fn window_visibility(&self) -> WindowVisibility {
+        self.window_visibility
+    }
+
+    /// Updates the window visibility used for subsequent snapshot plans.
+    pub fn set_window_visibility(&mut self, visibility: WindowVisibility) {
+        self.window_visibility = visibility;
+    }
+
     /// Chooses the sampling interval for the current power state (R1-I11).
     ///
     /// The shell supplies the window visibility it observes; the policy itself
     /// is the pure [`recommended_sampling_plan`] function in `tm-core`. Samples
-    /// embed the visible-window plan; a shell that observes a hidden window can
-    /// ask for that plan explicitly here.
+    /// embed the plan for [`Self::window_visibility`]; a caller can also ask for
+    /// an explicit plan here without changing probe state.
     pub fn sampling_plan(&self, visibility: WindowVisibility) -> SamplingPlan {
         recommended_sampling_plan(&self.power_snapshot(), visibility)
     }
@@ -752,6 +773,13 @@ impl SystemProbe for NativeProbe {
         }
 
         control_process(process, signal)
+    }
+
+    fn set_window_visibility(&mut self, visibility: WindowVisibility) {
+        // UFCS is required here: the inherent `NativeProbe` setter has the same
+        // name, so an unqualified call would recurse into this trait method
+        // instead of updating the field (R3-A).
+        NativeProbe::set_window_visibility(self, visibility);
     }
 }
 
@@ -1109,6 +1137,50 @@ mod tests {
                 .all(|process| process.cpu_percent == 0.0),
             "the first sample has no CPU reference yet"
         );
+    }
+
+    /// R2-PLATFORM-02: the embedded plan follows the shell-reported window
+    /// state instead of hard-coding `Visible`.
+    #[test]
+    fn embedded_sampling_plan_follows_window_visibility() {
+        use tm_core::model::{SamplingProfile, BACKGROUND_INTERVAL_MS};
+
+        let mut probe = NativeProbe::new().expect("native probe");
+        assert_eq!(probe.window_visibility(), WindowVisibility::Visible);
+        probe.set_window_visibility(WindowVisibility::Hidden);
+        assert_eq!(probe.window_visibility(), WindowVisibility::Hidden);
+
+        let snapshot = probe.sample_native().expect("sample");
+        assert_eq!(snapshot.sampling.profile, SamplingProfile::Background);
+        assert_eq!(snapshot.sampling.interval_ms, BACKGROUND_INTERVAL_MS);
+        assert_eq!(
+            snapshot.sampling,
+            recommended_sampling_plan(&snapshot.power, WindowVisibility::Hidden)
+        );
+    }
+
+    /// R3-A: shells hold the probe behind the `SystemProbe` port, so the trait
+    /// setter must reach the same field the inherent setter uses and keep the
+    /// embedded sampling plan in sync (R2-PLATFORM-02).
+    #[test]
+    fn trait_window_visibility_setter_updates_native_probe() {
+        use tm_core::model::SamplingProfile;
+
+        let mut probe = NativeProbe::new().expect("native probe");
+        assert_eq!(probe.window_visibility(), WindowVisibility::Visible);
+
+        {
+            // Deliberately go through a trait object so the inherent method
+            // cannot be picked by method resolution.
+            let port: &mut dyn SystemProbe = &mut probe;
+            port.set_window_visibility(WindowVisibility::Hidden);
+        }
+        assert_eq!(probe.window_visibility(), WindowVisibility::Hidden);
+        let snapshot = probe.sample_native().expect("sample");
+        assert_eq!(snapshot.sampling.profile, SamplingProfile::Background);
+
+        probe.set_window_visibility(WindowVisibility::Visible);
+        assert_eq!(probe.window_visibility(), WindowVisibility::Visible);
     }
 
     #[test]
