@@ -19,9 +19,16 @@ sysinfo = { version = "0.40", default-features = false, features = [
     "user",
 ] }
 
-# rustix は POSIX シグナル送信（process::kill_process）にだけ使う Unix 専用 API。
-# Windows では sysinfo の Process::kill_with（taskkill /F）で代用するため、
+# rustix は POSIX シグナル送信にだけ使う Unix 専用 API（Linux では
+# pidfd_open / pidfd_send_signal、process feature に含まれる）。
 # 依存自体を Unix ターゲットに限定して Windows ビルドに持ち込まない。
 [target.'cfg(unix)'.dependencies]
 # RUSTSEC-2026-0486 の修正版（1.1.6）以降に抑える caret 指定。
 rustix = { version = "1.1", features = ["process"] }
+
+# windows-sys は Win32 の OpenProcess / GetProcessTimes / TerminateProcess /
+# CloseHandle の生 FFI。既存の推移依存と同じ 0.61 系に合わせ、必要な
+# feature だけを有効化する。呼び出しは lib.rs の windows_process
+# モジュールに隔離する（unsafe の例外範囲。crate 全体は deny）。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
