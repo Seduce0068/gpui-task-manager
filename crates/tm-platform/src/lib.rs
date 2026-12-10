@@ -69,7 +69,7 @@
 #![deny(missing_docs)]
 
 use std::collections::HashMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use rustix::io::Errno;
@@ -90,6 +90,136 @@ use tm_core::model::{
 use tm_core::port::{ControlError, PlatformInfo, ProbeError, Signal, SystemProbe};
 use tm_core::sanitize::{sanitize_display, MAX_COMMAND_CHARS, MAX_NAME_CHARS};
 
+/// Why a section of the snapshot currently has no entries.
+///
+/// An empty *available* collector is real evidence that the machine reports no
+/// interfaces/disks/users. A collector that could not be created is merely
+/// *unavailable*: a later refresh may still recover it. Keeping the two apart
+/// (R2-PLATFORM-01) means capability flags can follow recovery instead of being
+/// frozen at the failure observed during construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CollectorAvailability {
+    /// Collector exists; an empty section is an observed empty result.
+    Empty,
+    /// Collector could not be created; a delayed retry is pending.
+    Unavailable,
+}
+
+/// Backoff schedule used when rebuilding a failed optional collector.
+#[derive(Debug, Default)]
+struct CollectorRetry {
+    /// Number of consecutive failed construction attempts.
+    failures: u32,
+    /// Earliest instant at which another attempt is allowed.
+    next_attempt: Option<Instant>,
+}
+
+impl CollectorRetry {
+    /// First retry after one sample interval; capped at one minute.
+    const BASE_DELAY: Duration = Duration::from_secs(1);
+    const MAX_DELAY: Duration = Duration::from_secs(60);
+
+    /// Delays after `failures` consecutive failures (exponential, capped).
+    fn delay(failures: u32) -> Duration {
+        let shifts = failures.saturating_sub(1).min(6);
+        Self::BASE_DELAY
+            .saturating_mul(1u32 << shifts)
+            .min(Self::MAX_DELAY)
+    }
+
+    /// Starts a backoff at `now` after a first construction failure.
+    fn failed_at(now: Instant) -> Self {
+        let mut retry = Self::default();
+        retry.note_failure(now);
+        retry
+    }
+
+    /// Records another failed attempt and schedules the next one.
+    fn note_failure(&mut self, now: Instant) {
+        self.failures = self.failures.saturating_add(1);
+        self.next_attempt = Some(now + Self::delay(self.failures));
+    }
+
+    /// Clears the backoff after a successful reconstruction.
+    fn note_success(&mut self) {
+        self.failures = 0;
+        self.next_attempt = None;
+    }
+
+    /// Whether the backoff has elapsed.
+    fn is_due(&self, now: Instant) -> bool {
+        self.next_attempt.is_some_and(|due| now >= due)
+    }
+}
+
+/// An optional `sysinfo` collector with delayed retry after a failure.
+#[derive(Debug)]
+struct RetryableCollector<T> {
+    collector: Option<T>,
+    retry: CollectorRetry,
+}
+
+impl<T> RetryableCollector<T> {
+    /// Wraps a construction result, starting a backoff when it failed.
+    fn from_option(collector: Option<T>, now: Instant) -> Self {
+        let retry = if collector.is_some() {
+            CollectorRetry::default()
+        } else {
+            CollectorRetry::failed_at(now)
+        };
+        Self { collector, retry }
+    }
+
+    /// Distinguishes an observed empty section from an unavailable collector.
+    fn availability(&self) -> CollectorAvailability {
+        if self.collector.is_some() {
+            CollectorAvailability::Empty
+        } else {
+            CollectorAvailability::Unavailable
+        }
+    }
+
+    fn as_ref(&self) -> Option<&T> {
+        self.collector.as_ref()
+    }
+
+    fn as_mut(&mut self) -> Option<&mut T> {
+        self.collector.as_mut()
+    }
+
+    #[cfg(test)]
+    fn is_some(&self) -> bool {
+        self.collector.is_some()
+    }
+
+    #[cfg(test)]
+    fn is_none(&self) -> bool {
+        self.collector.is_none()
+    }
+
+    /// Attempts one delayed reconstruction. Returns `true` on recovery.
+    ///
+    /// Once the collector exists it is never rebuilt: normal refresh handles
+    /// live data, and the backoff exists only to recover from a construction
+    /// failure that was observed at startup or during a previous refresh.
+    fn retry_if_due<F: FnOnce() -> Option<T>>(&mut self, now: Instant, rebuild: F) -> bool {
+        if self.collector.is_some() || !self.retry.is_due(now) {
+            return false;
+        }
+        match rebuild() {
+            Some(collector) => {
+                self.collector = Some(collector);
+                self.retry.note_success();
+                true
+            }
+            None => {
+                self.retry.note_failure(now);
+                false
+            }
+        }
+    }
+}
+
 /// Native [`SystemProbe`] backed by `sysinfo` and `rustix`.
 ///
 /// The probe keeps one `sysinfo::System` alive across samples: `sysinfo` derives
@@ -97,9 +227,11 @@ use tm_core::sanitize::{sanitize_display, MAX_COMMAND_CHARS, MAX_NAME_CHARS};
 /// handle is required for correct values.
 pub struct NativeProbe {
     system: System,
-    networks: Option<Networks>,
-    disks: Option<Disks>,
-    users: Option<Users>,
+    /// Optional collectors keep a backoff so a startup failure is retried
+    /// instead of permanently disabling the section (R2-PLATFORM-01).
+    networks: RetryableCollector<Networks>,
+    disks: RetryableCollector<Disks>,
+    users: RetryableCollector<Users>,
     /// Window visibility reported by the shell; used for the sampling plan
     /// embedded in each snapshot (R2-PLATFORM-02).
     window_visibility: WindowVisibility,
@@ -122,9 +254,10 @@ impl NativeProbe {
     /// # Errors
     ///
     /// Returns [`ProbeError::Io`] when `sysinfo` cannot initialise its view of
-    /// the machine (for example on an unsupported target). Network and disk
-    /// enumeration failures are non-fatal: those sections are then reported as
-    /// empty instead of failing the whole sample.
+    /// the machine (for example on an unsupported target). Network, disk and
+    /// user enumeration failures are non-fatal: those sections start as
+    /// unavailable, are retried with backoff on later refreshes, and report
+    /// their capability as `false` until a collector is recovered.
     pub fn new() -> Result<Self, ProbeError> {
         let system = System::new_with_specifics(
             RefreshKind::nothing()
@@ -154,11 +287,15 @@ impl NativeProbe {
             .unwrap_or_else(|| std::env::consts::OS.to_string());
         let os_label = sanitize_display(&os_label, MAX_NAME_CHARS);
 
+        let now = Instant::now();
         Ok(Self {
             system,
-            networks: Networks::new_with_refreshed_list().ok(),
-            disks: Disks::new_with_refreshed_list().ok(),
-            users: Users::new_with_refreshed_list().ok(),
+            networks: RetryableCollector::from_option(
+                Networks::new_with_refreshed_list().ok(),
+                now,
+            ),
+            disks: RetryableCollector::from_option(Disks::new_with_refreshed_list().ok(), now),
+            users: RetryableCollector::from_option(Users::new_with_refreshed_list().ok(), now),
             window_visibility: WindowVisibility::Visible,
             hostname,
             os_name,
@@ -217,17 +354,29 @@ impl NativeProbe {
         // added to the map.
         #[cfg(target_os = "linux")]
         refresh_thread_counts(&mut self.system);
+        // Optional collectors are rebuilt on a backoff after a failure so a
+        // transient startup error cannot disable a section forever (R2-PLATFORM-01).
+        let now = Instant::now();
         if let Some(networks) = self.networks.as_mut() {
             networks.refresh(true);
+        } else {
+            self.networks
+                .retry_if_due(now, || Networks::new_with_refreshed_list().ok());
         }
         if let Some(disks) = self.disks.as_mut() {
             disks.refresh(true);
+        } else {
+            self.disks
+                .retry_if_due(now, || Disks::new_with_refreshed_list().ok());
         }
         // The uid -> name mapping is not static: users and groups can be added
         // or renamed while the app runs. `Users` was only populated once in
         // `new()`, so without this refresh the user column goes stale (R2X-P7).
         if let Some(users) = self.users.as_mut() {
             users.refresh();
+        } else {
+            self.users
+                .retry_if_due(now, || Users::new_with_refreshed_list().ok());
         }
     }
 
@@ -718,16 +867,14 @@ fn native_platform_info(os: String, supports_network: bool, supports_disks: bool
 
 impl SystemProbe for NativeProbe {
     fn platform_info(&self) -> PlatformInfo {
-        // A collector that could not be created yields an empty section in the
-        // snapshot. Report that as an unavailable capability as well, so a
-        // caller can tell "supported but currently empty" from "no data at all"
-        // instead of reading the two as identical (R2X-P8). This only touches
-        // network/disk flags; process-control capability (including the
-        // per-signal contract in tm-core) stays unchanged.
+        // An available collector with no entries is an observed empty section;
+        // one that could not be created is unavailable and retried later. The
+        // distinction is explicit (R2-PLATFORM-01) so capability flags follow
+        // recovery instead of being frozen at a startup failure (R2X-P8).
         native_platform_info(
             self.os_label.clone(),
-            self.networks.is_some(),
-            self.disks.is_some(),
+            self.networks.availability() == CollectorAvailability::Empty,
+            self.disks.availability() == CollectorAvailability::Empty,
         )
     }
 
@@ -1138,6 +1285,97 @@ mod tests {
                 .iter()
                 .all(|process| process.cpu_percent == 0.0),
             "the first sample has no CPU reference yet"
+        );
+    }
+
+    /// R2-PLATFORM-01: the backoff grows exponentially but stays bounded.
+    #[test]
+    fn collector_retry_backoff_is_exponential_and_capped() {
+        let delays = (1..=12)
+            .map(CollectorRetry::delay)
+            .collect::<Vec<Duration>>();
+        assert_eq!(delays[0], CollectorRetry::BASE_DELAY);
+        assert_eq!(delays[1], CollectorRetry::BASE_DELAY * 2);
+        assert_eq!(delays[2], CollectorRetry::BASE_DELAY * 4);
+        assert_eq!(delays[6], CollectorRetry::MAX_DELAY);
+        assert!(
+            delays
+                .iter()
+                .all(|delay| *delay <= CollectorRetry::MAX_DELAY),
+            "a long outage must not schedule a retry in the far future"
+        );
+    }
+
+    /// R2-PLATFORM-01: a failure is not an empty section, and recovery flips
+    /// capability back on at the next due refresh.
+    #[test]
+    fn failed_collector_retries_after_backoff_and_recovers() {
+        let now = Instant::now();
+        let mut collector = RetryableCollector::<u8>::from_option(None, now);
+        assert_eq!(collector.availability(), CollectorAvailability::Unavailable);
+        assert!(collector.is_none());
+
+        // Too early: no rebuild attempt, so the section stays unavailable.
+        assert!(!collector.retry_if_due(now, || Some(7)));
+        assert_eq!(collector.availability(), CollectorAvailability::Unavailable);
+
+        let due = now + CollectorRetry::BASE_DELAY;
+        assert!(collector.retry_if_due(due, || Some(7)));
+        assert_eq!(collector.availability(), CollectorAvailability::Empty);
+        assert_eq!(collector.as_ref(), Some(&7));
+        // The wrapper is never rebuilt after recovery; normal refresh owns it.
+        assert!(!collector.retry_if_due(due + CollectorRetry::MAX_DELAY, || Some(9)));
+
+        // An available collector with no stored entries is an observed empty,
+        // which is a different state from an unavailable one.
+        let empty = RetryableCollector::<u8>::from_option(None, now);
+        assert_ne!(collector.availability(), empty.availability());
+    }
+
+    #[test]
+    fn repeated_collector_failure_extends_the_backoff_then_success_resets_it() {
+        let now = Instant::now();
+        let mut collector = RetryableCollector::<u8>::from_option(None, now);
+        let first_due = now + CollectorRetry::BASE_DELAY;
+        assert!(!collector.retry_if_due(first_due, || None));
+        assert_eq!(collector.retry.failures, 2);
+        // The second failure is recorded at `first_due`, so its delay is
+        // measured from that instant: now + 1s + 2s (the backoff genuinely
+        // extends rather than staying pinned to the initial failure time).
+        assert_eq!(
+            collector.retry.next_attempt,
+            Some(first_due + CollectorRetry::BASE_DELAY * 2)
+        );
+        assert!(!collector.retry_if_due(first_due + CollectorRetry::BASE_DELAY, || Some(1)));
+
+        let second_due = first_due + CollectorRetry::BASE_DELAY * 2;
+        assert!(collector.retry_if_due(second_due, || Some(3)));
+        assert_eq!(collector.retry.failures, 0);
+        assert_eq!(collector.retry.next_attempt, None);
+        assert_eq!(collector.as_ref(), Some(&3));
+    }
+
+    /// R2-PLATFORM-01: probe capability flags follow collector recovery.
+    #[test]
+    fn platform_info_capability_follows_collector_recovery() {
+        let mut probe = NativeProbe::new().expect("native probe");
+        assert_eq!(
+            probe.platform_info().supports_network,
+            probe.networks.is_some()
+        );
+
+        let now = Instant::now();
+        probe.networks = RetryableCollector::from_option(None, now);
+        assert!(!probe.platform_info().supports_network);
+
+        probe
+            .networks
+            .retry_if_due(now + CollectorRetry::BASE_DELAY, || {
+                Networks::new_with_refreshed_list().ok()
+            });
+        assert_eq!(
+            probe.platform_info().supports_network,
+            probe.networks.is_some()
         );
     }
 
