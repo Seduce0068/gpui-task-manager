@@ -486,8 +486,15 @@ impl TaskManagerApp {
             tree_view: self.dashboard.tree_view(),
             theme: theme(),
         };
-        if let Err(message) = crate::settings::save(&settings) {
-            log::warn!("設定を保存できません: {message}");
+        match crate::settings::save(&settings) {
+            Ok(()) => {
+                if crate::settings::take_save_conflict() {
+                    log::info!("{}", crate::settings::NOTICE_SAVE_CONFLICT);
+                }
+            }
+            Err(message) => {
+                log::warn!("設定を保存できません: {message}");
+            }
         }
     }
 
