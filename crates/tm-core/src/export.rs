@@ -135,6 +135,18 @@ pub fn snapshot_to_json(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_
     push_indent(&mut out, 2);
     out.push_str("},\n");
 
+    // `sampled_elapsed` is a serde Duration object (`{secs, nanos}`) on the wire.
+    push_key(&mut out, 2, "sampled_elapsed");
+    out.push_str("{\n");
+    push_key(&mut out, 3, "secs");
+    push_display(&mut out, snap.sampled_elapsed.as_secs());
+    out.push_str(",\n");
+    push_key(&mut out, 3, "nanos");
+    push_display(&mut out, snap.sampled_elapsed.subsec_nanos());
+    out.push('\n');
+    push_indent(&mut out, 2);
+    out.push_str("},\n");
+
     push_key(&mut out, 2, "hostname");
     push_json_opt_string(&mut out, snap.hostname.as_deref());
     out.push_str(",\n");

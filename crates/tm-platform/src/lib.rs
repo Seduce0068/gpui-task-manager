@@ -392,6 +392,7 @@ impl NativeProbe {
         let sampling = recommended_sampling_plan(&power, self.window_visibility);
         let snapshot = SystemSnapshot {
             sampled_at: now_millis(),
+            sampled_elapsed: std::time::Duration::from_millis(elapsed_ms),
             hostname: self.hostname.clone(),
             os_name: self.os_name.clone(),
             kernel_version: self.kernel_version.clone(),
