@@ -4,8 +4,11 @@
 //! system directly:
 //!
 //! - [`sysinfo`] 0.40 collects CPU, memory, process, network and disk data.
-//! - `rustix` sends POSIX signals with its safe API on Unix, so the crate
-//!   stays free of `unsafe` code.
+//! - `rustix` sends POSIX signals with its safe API on Unix. On Windows the
+//!   raw Win32 process APIs have no safe wrapper in the existing dependency
+//!   set, so the small `windows_process` module is the crate's single
+//!   documented `unsafe` exception (crate root stays `#![deny(unsafe_code)]`);
+//!   every other module remains unsafe-free.
 //!
 //! # Platform support
 //!
@@ -13,11 +16,13 @@
 //!   delivers `SIGTERM` / `SIGKILL` / `SIGSTOP` / `SIGCONT`. Thread counts are
 //!   only collected on Linux (`sysinfo` exposes no task list elsewhere), so
 //!   macOS and other Unix targets report `threads: None`.
-//! - **Windows**: `sysinfo` samples the machine and `taskkill /F` (invoked by
-//!   absolute path under `%SystemRoot%\System32`, never through `PATH`)
-//!   terminates processes. Windows has no POSIX signals, so `Terminate` and
-//!   `Kill` both end the process forcefully and `Stop` / `Continue` return
-//!   [`ControlError::Unsupported`].
+//! - **Windows**: `sysinfo` samples the machine and the Win32 APIs
+//!   (`OpenProcess` + `GetProcessTimes` + `TerminateProcess` via
+//!   `windows-sys`) terminate processes. The opened handle pins the process,
+//!   its creation time is re-checked against the key before termination, and
+//!   failures are classified from the Win32 error code directly. Windows has
+//!   no POSIX signals, so `Terminate` and `Kill` both end the process
+//!   forcefully and `Stop` / `Continue` return [`ControlError::Unsupported`].
 //!
 //! The safety rules (never PID 0, never PID 1 on Unix where it is the init
 //! system, never the app itself; re-check the start time immediately before
@@ -45,8 +50,11 @@
 //! PIDs are reused by the kernel. Every [`tm_core::model::ProcessKey`] therefore
 //! stores the PID **and** the process start time. [`NativeProbe::control`]
 //! re-reads the start time immediately before signalling and refuses the
-//! request when it no longer matches, so a recycled PID can never be signalled
-//! by mistake.
+//! request when it no longer matches (a zero start time on either side never
+//! matches), so a recycled PID is not signalled by mistake. On Linux the
+//! target is additionally pinned with a pidfd and the start time verified
+//! again after pinning; on Windows the opened process handle pins the
+//! target the same way.
 //!
 //! # CPU sampling
 //!
@@ -65,7 +73,10 @@
 //! wall-clock interval, which is stable regardless of how long the refresh
 //! takes.
 
-#![forbid(unsafe_code)]
+// `deny` (not `forbid`) so the single Windows FFI module below can opt in
+// with a module-local `allow(unsafe_code)`; unsafe stays denied crate-wide
+// everywhere else.
+#![deny(unsafe_code)]
 #![deny(missing_docs)]
 
 use std::collections::HashMap;
@@ -1092,101 +1103,167 @@ fn platform_signal(process: &sysinfo::Process, signal: Signal) -> Result<(), Con
 /// Sends `signal` to `process` on Windows.
 ///
 /// Windows has no POSIX signals. `Terminate` and `Kill` are both implemented
-/// with `taskkill /F` (forceful termination); there is no graceful equivalent.
-/// `Stop` / `Continue` have no Windows equivalent and are reported as
-/// unsupported.
+/// with `TerminateProcess` (forceful termination); there is no graceful
+/// equivalent. `Stop` / `Continue` have no Windows equivalent and are
+/// reported as unsupported.
 ///
-/// `taskkill.exe` is invoked through its absolute path under
-/// `%SystemRoot%\System32` instead of relying on `PATH` resolution: a hijacked
-/// `PATH` must not be able to substitute an attacker-controlled executable.
-/// (sysinfo's `Process::kill_with` uses `Command::new("taskkill.exe")`, which
-/// resolves through `PATH`, so it is not used here.)
+/// Termination goes through the Win32 API directly instead of spawning
+/// `taskkill.exe`: the opened process handle pins the target, the creation
+/// time is re-checked through that handle before terminating, and failures
+/// are classified from the Win32 error code rather than localised helper
+/// output.
 #[cfg(windows)]
 fn platform_signal(process: &sysinfo::Process, signal: Signal) -> Result<(), ControlError> {
-    let pid = process.pid().as_u32();
     match signal {
         Signal::Terminate | Signal::Kill => {}
         Signal::Stop | Signal::Continue => return Err(ControlError::Unsupported),
     }
-
-    let mut command = std::process::Command::new(taskkill_path());
-    command.arg("/PID").arg(pid.to_string()).arg("/F");
-    // The task manager is a GUI application; do not flash a console window for
-    // the helper process.
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let output = command
-        .output()
-        .map_err(|err| ControlError::Failed(format!("taskkill の実行に失敗: {err}")))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(classify_taskkill_failure(
-            output.status.code(),
-            &output.stdout,
-            &output.stderr,
-        ))
-    }
+    windows_process::terminate(process.pid().as_u32(), process.start_time())
 }
 
-/// Maps a failed `taskkill` invocation onto a [`ControlError`] (R2X-P5).
+/// Win32 error codes used to classify process-control failures directly.
 ///
-/// `taskkill` exits with code 1 for every failure, so the localised message is
-/// the only discriminator. English and Japanese messages for the two common
-/// cases are recognised; a process that no longer exists is [`NotFound`], an
-/// access refusal is [`PermissionDenied`], and anything else stays [`Failed`]
-/// with the original output attached for diagnostics. Both streams are scanned
-/// because Windows versions differ in which one carries the error, and
-/// `exit_code` is kept even for unmapped failures so it is not lost.
+/// Kept as plain values (rather than `windows_sys` constants) so the pure
+/// classifier below also compiles and is tested on non-Windows hosts.
+#[cfg(any(windows, test))]
+const WIN32_ERROR_ACCESS_DENIED: u32 = 5;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_INVALID_HANDLE: u32 = 6;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_INVALID_PARAMETER: u32 = 87;
+#[cfg(any(windows, test))]
+const WIN32_ERROR_NOT_FOUND: u32 = 1168;
+
+/// Maps a Win32 error code onto a [`ControlError`].
 ///
-/// [`NotFound`]: ControlError::NotFound
-/// [`PermissionDenied`]: ControlError::PermissionDenied
+/// `ERROR_ACCESS_DENIED` (5) is a permission refusal. A nonexistent process
+/// is reported as `ERROR_INVALID_PARAMETER` (87) by `OpenProcess`, a handle
+/// whose process has gone can surface as `ERROR_INVALID_HANDLE` (6) or
+/// `ERROR_NOT_FOUND` (1168); all three mean the keyed process is not there
+/// to signal. Anything else stays [`Failed`] with the failing operation and
+/// raw code kept for diagnostics.
+///
 /// [`Failed`]: ControlError::Failed
 #[cfg(any(windows, test))]
-fn classify_taskkill_failure(exit_code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> ControlError {
-    let mut output = String::from_utf8_lossy(stdout).into_owned();
-    output.push('\n');
-    output.push_str(&String::from_utf8_lossy(stderr));
-    let ascii_lower = output.to_ascii_lowercase();
-
-    if ascii_lower.contains("access is denied") || output.contains("アクセスが拒否") {
-        return ControlError::PermissionDenied;
-    }
-    if ascii_lower.contains("not found")
-        || ascii_lower.contains("no running instance")
-        || output.contains("が見つかりません")
-    {
-        return ControlError::NotFound;
-    }
-
-    let detail = output.trim();
-    let code = exit_code
-        .map(|code| code.to_string())
-        .unwrap_or_else(|| "unknown".to_string());
-    if detail.is_empty() {
-        ControlError::Failed(format!("taskkill が失敗しました (exit={code})"))
-    } else {
-        ControlError::Failed(format!("taskkill が失敗しました (exit={code}): {detail}"))
+fn classify_win32_error(operation: &str, code: u32) -> ControlError {
+    match code {
+        WIN32_ERROR_ACCESS_DENIED => ControlError::PermissionDenied,
+        WIN32_ERROR_INVALID_HANDLE | WIN32_ERROR_INVALID_PARAMETER | WIN32_ERROR_NOT_FOUND => {
+            ControlError::NotFound
+        }
+        _ => ControlError::Failed(format!("{operation} failed (Win32 error {code})")),
     }
 }
 
-/// Absolute path of the Windows `taskkill.exe`.
+/// Converts a Windows `FILETIME` creation time to Unix seconds.
 ///
-/// Uses `%SystemRoot%\System32\taskkill.exe` and falls back to
-/// `C:\Windows\System32\taskkill.exe` when the variable is unset or empty.
-/// The absolute path avoids `PATH` hijacking.
+/// Mirrors `sysinfo`'s Windows start-time conversion exactly (100 ns ticks
+/// since 1601-01-01, saturating at the Unix epoch), so a value read through
+/// `GetProcessTimes` compares directly with `Process::start_time()` and
+/// with `ProcessKey::start_time_secs`. A zero or pre-epoch FILETIME yields
+/// 0, which `start_time_matches` then refuses.
+#[cfg(any(windows, test))]
+fn filetime_to_unix_secs(high: u32, low: u32) -> u64 {
+    let ticks = ((u64::from(high)) << 32) | u64::from(low);
+    // 11_644_473_600 is the number of seconds between 1601-01-01 and 1970-01-01.
+    (ticks / 10_000_000).saturating_sub(11_644_473_600)
+}
+
+/// Windows process termination through raw Win32 FFI (`windows-sys`).
+///
+/// This module is the crate's only `unsafe` code, hence the module-local
+/// `allow(unsafe_code)` against the crate-root `deny(unsafe_code)`. The
+/// Win32 handle APIs expose no safe wrapper in the existing dependency set
+/// (`std` has none and `windows-sys` functions are `unsafe extern`), so the
+/// FFI boundary is kept to this one module, every `unsafe` block carries a
+/// `SAFETY:` justification, and the raw handle is owned by an RAII guard
+/// that closes it exactly once.
 #[cfg(windows)]
-fn taskkill_path() -> std::path::PathBuf {
-    let system_root = std::env::var_os("SystemRoot")
-        .filter(|root| !root.is_empty())
-        .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
-    std::path::PathBuf::from(system_root)
-        .join("System32")
-        .join("taskkill.exe")
+#[allow(unsafe_code)]
+mod windows_process {
+    use super::{classify_win32_error, filetime_to_unix_secs, start_time_matches};
+    use tm_core::port::ControlError;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, FILETIME, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_TERMINATE,
+    };
+
+    /// RAII owner for an `OpenProcess` handle: closed exactly once on drop.
+    struct ProcessHandle(HANDLE);
+
+    impl Drop for ProcessHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is a non-null handle returned by a
+                // successful `OpenProcess` and owned solely by this guard;
+                // `CloseHandle` releases it exactly once here.
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    /// Terminates `pid` if its creation time still matches `expected_start_secs`.
+    ///
+    /// The caller has already applied the PID protections and verified the
+    /// start time through `sysinfo`; this function pins the process with
+    /// `OpenProcess`, re-verifies the creation time through that handle, and
+    /// only then calls `TerminateProcess` on the same handle, so a PID
+    /// recycled after pinning cannot be terminated by mistake. Failures are
+    /// classified from `GetLastError` immediately after the failing call.
+    pub(super) fn terminate(pid: u32, expected_start_secs: u64) -> Result<(), ControlError> {
+        let desired_access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+        // SAFETY: `pid` comes from a verified `sysinfo` process entry and
+        // `desired_access` only requests the terminate/query rights used
+        // below. On failure `OpenProcess` returns null and writes no handle,
+        // which is checked before any use.
+        let handle = unsafe { OpenProcess(desired_access, 0, pid) };
+        if handle.is_null() {
+            // SAFETY: `GetLastError` takes no arguments and is safe to call
+            // at any time; it is read immediately, before any other Win32
+            // call can overwrite the per-thread error code.
+            let code = unsafe { GetLastError() };
+            return Err(classify_win32_error("OpenProcess", code));
+        }
+        let handle = ProcessHandle(handle);
+
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: `handle.0` is the non-null owned handle above, opened with
+        // query access. Each out-pointer references a distinct initialised
+        // `FILETIME` local that outlives the call, so the kernel writes four
+        // independent stack slots and no aliasing occurs.
+        let queried =
+            unsafe { GetProcessTimes(handle.0, &mut creation, &mut exit, &mut kernel, &mut user) };
+        if queried == 0 {
+            // SAFETY: see the `GetLastError` note above; read immediately
+            // after the failing call.
+            let code = unsafe { GetLastError() };
+            return Err(classify_win32_error("GetProcessTimes", code));
+        }
+
+        let observed = filetime_to_unix_secs(creation.dwHighDateTime, creation.dwLowDateTime);
+        if !start_time_matches(expected_start_secs, observed) {
+            // The handle pins a different (recycled) process, or the times
+            // are unknown; never terminate it.
+            return Err(ControlError::NotFound);
+        }
+
+        // SAFETY: `handle.0` is still the non-null pinned handle opened
+        // with `PROCESS_TERMINATE`, and the creation-time check above just
+        // confirmed it is the keyed process. Exit code 1 matches the
+        // historical forceful-termination semantics.
+        let terminated = unsafe { TerminateProcess(handle.0, 1) };
+        if terminated == 0 {
+            // SAFETY: see the `GetLastError` note above; read immediately
+            // after the failing call.
+            let code = unsafe { GetLastError() };
+            return Err(classify_win32_error("TerminateProcess", code));
+        }
+        Ok(())
+    }
 }
 
 /// Fallback for platforms that are neither Unix nor Windows: the probe is
@@ -1996,50 +2073,64 @@ mod tests {
         }
     }
 
-    /// R2X-P5 regression: taskkill's single exit code is not enough; the
-    /// localised message must select the domain error.
+    /// Win32 failures are classified from the error code directly: access
+    /// denied (5) is a permission refusal.
     #[test]
-    fn taskkill_access_denied_maps_to_permission_denied() {
-        let english =
-            b"ERROR: The process with PID 1234 could not be terminated.\nReason: Access is denied.";
-        let japanese =
-            "エラー: PID が 1234 のプロセスを終了できません。\n理由: アクセスが拒否されました。"
-                .as_bytes();
-        for (stdout, stderr) in [
-            (b"".as_slice(), english.as_slice()),
-            (japanese, b"".as_slice()),
-        ] {
+    fn win32_access_denied_maps_to_permission_denied() {
+        for operation in ["OpenProcess", "GetProcessTimes", "TerminateProcess"] {
             assert_eq!(
-                classify_taskkill_failure(Some(1), stdout, stderr),
-                ControlError::PermissionDenied
+                classify_win32_error(operation, WIN32_ERROR_ACCESS_DENIED),
+                ControlError::PermissionDenied,
+                "{operation} with ERROR_ACCESS_DENIED"
             );
         }
     }
 
     #[test]
-    fn taskkill_not_found_maps_to_not_found() {
-        let english = b"ERROR: The process \"1234\" not found.";
-        let japanese = "エラー: プロセス \"1234\" が見つかりません。".as_bytes();
-        for (stdout, stderr) in [
-            (b"".as_slice(), english.as_slice()),
-            (japanese, b"".as_slice()),
+    fn win32_missing_process_maps_to_not_found() {
+        for (operation, code) in [
+            ("OpenProcess", WIN32_ERROR_INVALID_PARAMETER),
+            ("GetProcessTimes", WIN32_ERROR_INVALID_HANDLE),
+            ("TerminateProcess", WIN32_ERROR_NOT_FOUND),
         ] {
             assert_eq!(
-                classify_taskkill_failure(Some(1), stdout, stderr),
-                ControlError::NotFound
+                classify_win32_error(operation, code),
+                ControlError::NotFound,
+                "{operation} with error {code}"
             );
         }
     }
 
     #[test]
-    fn taskkill_unknown_failure_stays_failed_with_diagnostics() {
-        let error = classify_taskkill_failure(Some(1), b"", b"ERROR: Invalid argument.");
+    fn win32_unknown_error_stays_failed_with_diagnostics() {
+        let error = classify_win32_error("TerminateProcess", 12345);
         assert!(
-            matches!(error, ControlError::Failed(ref message) if message.contains("exit=1") && message.contains("Invalid argument"))
+            matches!(error, ControlError::Failed(ref message) if message.contains("TerminateProcess") && message.contains("12345")),
+            "unknown Win32 errors keep the operation and the raw code: {error:?}"
         );
-        // Preserve the exit code even when no message was written.
-        let silent = classify_taskkill_failure(Some(5), b"", b"");
-        assert!(matches!(silent, ControlError::Failed(ref message) if message.contains("exit=5")));
+    }
+
+    /// The FILETIME conversion must mirror sysinfo's Windows start-time
+    /// math exactly, or `GetProcessTimes` could never match keyed start
+    /// times: 100 ns ticks since 1601, saturating at the Unix epoch.
+    #[test]
+    fn filetime_conversion_matches_sysinfo_epoch_math() {
+        let to_unix =
+            |ticks: u64| filetime_to_unix_secs((ticks >> 32) as u32, (ticks & 0xffff_ffff) as u32);
+        // Zero and pre-epoch times saturate to 0 (unknown; never matches).
+        assert_eq!(to_unix(0), 0);
+        assert_eq!(to_unix(10_000_000), 0);
+        // Unix epoch: 11644473600 seconds * 10^7 ticks after 1601-01-01.
+        let epoch_ticks = 116_444_736_000_000_000u64;
+        assert_eq!(
+            to_unix(epoch_ticks),
+            0,
+            "the Unix epoch itself is zero and must never match"
+        );
+        assert_eq!(to_unix(epoch_ticks + 10_000_000), 1, "one second");
+        assert_eq!(to_unix(epoch_ticks + 42 * 10_000_000), 42);
+        // Sub-second remainders truncate like sysinfo's integer division.
+        assert_eq!(to_unix(epoch_ticks + 10_000_000 - 1), 0);
     }
 
     /// R2X-P7 regression: refreshing the user list must not drop the uid ->
