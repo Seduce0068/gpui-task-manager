@@ -16,7 +16,7 @@ use tm_core::format;
 use tm_core::{
     filter_and_sort, flatten_process_tree, normalise_percent, Filter, MetricHistory,
     NetworkCounters, PlatformInfo, ProcessKey, ProcessSnapshot, ProcessStatus, ProcessTreeRow,
-    RingBuffer, Signal, SortKey, SortSpec, SystemSnapshot, Timestamp,
+    RingBuffer, Signal, SortKey, SortSpec, SystemSnapshot, Timestamp, WindowVisibility,
 };
 
 pub mod filter_input;
@@ -336,6 +336,13 @@ pub enum Command {
     SetMinVirtualMemoryBytes(Option<u64>),
     /// Change the refresh interval (clamped to the supported range).
     SetInterval(Duration),
+    /// Records the window's visibility as presentation-only state.
+    ///
+    /// Effect-free and never persisted. The shell is responsible for also
+    /// applying the same value to the native probe (R2-PLATFORM-02); this
+    /// command does not emit an Effect, so the sampling plan embedded in a
+    /// snapshot follows the probe's own state.
+    SetWindowVisibility(WindowVisibility),
     /// Pause or resume sampling.
     SetPaused(bool),
     /// Show or hide the details panel.
@@ -384,6 +391,7 @@ impl Command {
                 | Self::ClearFilter
                 | Self::SetMinVirtualMemoryBytes(_)
                 | Self::SetInterval(_)
+                | Self::SetWindowVisibility(_)
                 | Self::ToggleDetails
                 | Self::SetDetailsVisible(_)
                 | Self::ToggleTreeView
@@ -496,6 +504,11 @@ pub struct Dashboard {
     details_visible: bool,
     paused: bool,
     interval: Duration,
+    /// Window visibility reported by the shell (R2-PLATFORM-02).
+    ///
+    /// Defaults to visible so existing shells keep their cadence; the native
+    /// probe mirrors this state for the plan embedded in its snapshots.
+    window_visibility: WindowVisibility,
     pending_kill: Option<PendingKill>,
     status: Option<StatusMessage>,
     last_network: Option<(u64, u64, Timestamp)>,
@@ -524,6 +537,7 @@ impl Dashboard {
             details_visible: true,
             paused: false,
             interval: clamp_interval(interval),
+            window_visibility: WindowVisibility::Visible,
             pending_kill: None,
             status: None,
             last_network: None,
@@ -572,6 +586,20 @@ impl Dashboard {
     /// Current user-configured refresh interval.
     pub fn interval(&self) -> Duration {
         self.interval
+    }
+
+    /// Window visibility reported by the shell (R2-PLATFORM-02).
+    pub fn window_visibility(&self) -> WindowVisibility {
+        self.window_visibility
+    }
+
+    /// Records window visibility so the sampling plan can follow the window.
+    ///
+    /// Presentation-only: this value is never persisted. The shell must pass
+    /// the same value to the native probe so the snapshot's embedded plan
+    /// agrees with this state.
+    pub fn set_window_visibility(&mut self, visibility: WindowVisibility) {
+        self.window_visibility = visibility;
     }
 
     /// Interval the sampler should actually wait: the configured value raised
@@ -833,6 +861,10 @@ impl Dashboard {
             }
             Command::SetInterval(interval) => {
                 self.interval = clamp_interval(interval);
+                Vec::new()
+            }
+            Command::SetWindowVisibility(visibility) => {
+                self.set_window_visibility(visibility);
                 Vec::new()
             }
             Command::SetPaused(paused) => {
@@ -1405,6 +1437,19 @@ mod tests {
         assert_eq!(dashboard.interval(), MAX_REFRESH_INTERVAL);
     }
 
+    /// R2-PLATFORM-02: visibility is shell-owned presentation state.
+    #[test]
+    fn window_visibility_is_an_effect_free_dashboard_state() {
+        let mut dashboard = dashboard();
+        assert_eq!(dashboard.window_visibility(), WindowVisibility::Visible);
+        let command = Command::SetWindowVisibility(WindowVisibility::Hidden);
+        assert!(command.is_effect_free());
+        assert!(dashboard.apply(command).is_empty());
+        assert_eq!(dashboard.window_visibility(), WindowVisibility::Hidden);
+        dashboard.set_window_visibility(WindowVisibility::Visible);
+        assert_eq!(dashboard.window_visibility(), WindowVisibility::Visible);
+    }
+
     #[test]
     fn effective_interval_follows_the_snapshot_plan_without_changing_startup() {
         use tm_core::{
@@ -1769,6 +1814,7 @@ mod tests {
         let mut dashboard = dashboard();
         for command in [
             Command::SetInterval(Duration::from_millis(1_500)),
+            Command::SetWindowVisibility(WindowVisibility::Hidden),
             Command::SetSortSpec(SortSpec {
                 key: SortKey::Name,
                 direction: SortDirection::Ascending,
