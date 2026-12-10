@@ -17,6 +17,8 @@ tm-core = { workspace = true, features = ["serde"] }
 tm-viewmodel = { workspace = true }
 tm-platform = { path = "../crates/tm-platform", version = "0.1.0" }
 serde_json = { workspace = true }
+# R3: cross-process advisory file lock for settings.json.lock (approved exception; see notes/r3-settings-file-lock-decision.md).
+fs4 = "1.1"
 
 # C1-KEYRING: native Secret Service (org.freedesktop.secrets) token storage.
 # Caret `6` (latest stable 6.0.0 on crates.io); `default-features = false`
