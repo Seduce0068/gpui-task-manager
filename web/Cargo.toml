@@ -17,12 +17,12 @@ crate-type = ["cdylib", "rlib"]
 path = "src/lib.rs"
 
 [dependencies]
-# gpui-pre は Zed GPUI の再公開スナップショット（Apache-2.0）。
+# gpui は crates.io の gpui 0.3.0（zed-industries/gpui、Apache-2.0）。
 # wasm では既定 feature の multithreaded（wasm_thread / nightly 必須）を切る。
-gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false }
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false }
 # WebPlatform を直接構築し、CanvasFontFallback::EmojiAndCjk と FetchHttpClient を使うため。
-gpui_web = { package = "gpui-pre-web", version = "=0.3.12", default-features = false }
+gpui_web = { package = "gpui_platform_web", version = "=0.3.0", default-features = false }
 
 # ドメイン / プレゼンテーション層はネイティブ版と共有する。
 # path 依存にも version を書く（cargo-deny の wildcard 検査対策）。
