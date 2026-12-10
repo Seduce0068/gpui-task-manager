@@ -479,7 +479,10 @@ impl TaskManagerApp {
         match crate::settings::save(&settings) {
             Ok(()) => {
                 if crate::settings::take_save_conflict() {
-                    eprintln!("gpui-task-manager: {}", crate::settings::NOTICE_SAVE_CONFLICT);
+                    eprintln!(
+                        "gpui-task-manager: {}",
+                        crate::settings::NOTICE_SAVE_CONFLICT
+                    );
                 }
             }
             Err(error) => {
