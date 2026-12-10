@@ -161,6 +161,21 @@ pub struct TaskManagerApp {
     probe_unavailable: bool,
 }
 
+/// Startup window-visibility value shared by the probe and the dashboard (R3-A).
+///
+/// Both sides must begin from the same value so the plan embedded in the first
+/// snapshot agrees with the view-model. Focus-driven Hidden/Visible tracking is
+/// deliberately out of scope for this change.
+fn startup_window_visibility() -> tm_core::WindowVisibility {
+    tm_core::WindowVisibility::Visible
+}
+
+/// Makes the startup default explicit on the concrete probe before it is
+/// erased behind `dyn SystemProbe` (the trait cannot be widened in this scope).
+fn init_native_visibility(probe: &mut tm_platform::NativeProbe) {
+    probe.set_window_visibility(startup_window_visibility());
+}
+
 impl TaskManagerApp {
     /// Creates the application with the requested backend.
     pub fn new(cx: &mut Context<Self>, demo: bool, redact: bool) -> Self {
@@ -179,7 +194,12 @@ impl TaskManagerApp {
         };
         let probe: Option<Box<dyn SystemProbe>> = match backend {
             BackendInit::Demo => Some(Box::new(DemoProbe::new())),
-            BackendInit::Native(probe) => Some(Box::new(probe)),
+            BackendInit::Native(mut probe) => {
+                // Set before boxing: `init_native_visibility` is a concrete
+                // probe decision here, not a trait-object call.
+                init_native_visibility(&mut probe);
+                Some(Box::new(probe))
+            }
             BackendInit::Failed(_) => None,
         };
         let mut dashboard = Dashboard::new(platform, DEFAULT_REFRESH_INTERVAL);
@@ -201,6 +221,9 @@ impl TaskManagerApp {
             Command::SetSortSpec(settings.sort),
             Command::SetDetailsVisible(settings.details_visible),
             Command::SetTreeView(settings.tree_view),
+            // Window visibility is not persisted; align the dashboard with the
+            // startup default shared with the probe (R3-A).
+            Command::SetWindowVisibility(startup_window_visibility()),
         ] {
             // Restoring settings only changes display state; these commands
             // return no effects today. Check explicitly so a future effect is
@@ -240,6 +263,35 @@ impl TaskManagerApp {
         self.handle_command(Command::Tick, cx);
         self.spawn_ime_debug_hook(cx);
         self.debug_save_settings_once();
+    }
+
+    /// Applies one window-visibility value to every consumer in a fixed order:
+    /// the probe (under the shared lock) first, then the dashboard, then a
+    /// repaint. Used for both the initial GPUI value and every observer event.
+    ///
+    /// `Command::SetWindowVisibility` is effect-free, so the returned effect
+    /// list is intentionally discarded here; the startup loop in `new` still
+    /// checks effects explicitly so a future effect is never silently lost
+    /// (R2-C01). The lock guard is scoped to the in-memory setter only — no
+    /// `/proc` read or UI work happens while the probe is locked.
+    pub fn apply_window_visibility(
+        &mut self,
+        visibility: tm_core::WindowVisibility,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let mut guard = self
+                .probe
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(probe) = guard.as_mut() {
+                probe.set_window_visibility(visibility);
+            }
+        }
+        let _ = self
+            .dashboard
+            .apply(Command::SetWindowVisibility(visibility));
+        cx.notify();
     }
 
     /// デバッグ専用: 設定の保存経路を GUI 操作なしで確認するフック。
@@ -2443,12 +2495,12 @@ mod tests {
     // attribute macro that would shadow the built-in `#[test]` if `super::*`
     // were imported here.
     use super::{
-        cgroup_group_text, dialog_command, key_action, power_summary_text, signal_enabled,
-        BackendInit, KeyAction,
+        cgroup_group_text, dialog_command, init_native_visibility, key_action, power_summary_text,
+        signal_enabled, startup_window_visibility, BackendInit, KeyAction,
     };
     use gpui_kit::Modifiers;
     use std::time::Duration;
-    use tm_core::{PlatformInfo, Signal};
+    use tm_core::{PlatformInfo, Signal, WindowVisibility};
     use tm_viewmodel::{Command, Dashboard, DEFAULT_REFRESH_INTERVAL};
 
     fn plain() -> Modifiers {
@@ -2759,5 +2811,75 @@ mod tests {
             dashboard.effective_interval(),
             Duration::from_millis(tm_core::BATTERY_INTERVAL_MS)
         );
+    }
+
+    #[test]
+    fn startup_visibility_default_is_applied_to_the_concrete_probe() {
+        let mut probe = tm_platform::NativeProbe::new().expect("native probe");
+        // Start from the opposite value so the assertion proves the setter is
+        // called rather than merely observing the constructor's default.
+        probe.set_window_visibility(WindowVisibility::Hidden);
+        init_native_visibility(&mut probe);
+        assert_eq!(startup_window_visibility(), WindowVisibility::Visible);
+        assert_eq!(probe.window_visibility(), startup_window_visibility());
+    }
+
+    #[test]
+    fn startup_visibility_command_is_effect_free_and_aligns_the_dashboard() {
+        let command = Command::SetWindowVisibility(startup_window_visibility());
+        assert!(command.is_effect_free());
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        dashboard.set_window_visibility(WindowVisibility::Hidden);
+        assert!(dashboard.apply(command).is_empty());
+        assert_eq!(dashboard.window_visibility(), WindowVisibility::Visible);
+    }
+
+    /// Guards the original defect: the new APIs existed but the shell never
+    /// called them. Defining the helpers is not enough; `new` must use them.
+    #[test]
+    fn startup_wiring_reaches_the_new_viewmodel_and_probe_apis() {
+        let source = include_str!("app.rs");
+        let new_fn = source
+            .split("pub fn new(cx: &mut Context<Self>, demo: bool, redact: bool) -> Self {")
+            .nth(1)
+            .expect("TaskManagerApp::new must exist")
+            .split("pub fn focus_handle(&self) -> &FocusHandle {")
+            .next()
+            .expect("new() slice must end");
+        assert!(new_fn.contains("init_native_visibility(&mut probe);"));
+        assert!(new_fn.contains("Command::SetWindowVisibility(startup_window_visibility())"));
+    }
+
+    /// I4-R3B: startup wiring is covered by
+    /// `startup_wiring_reaches_the_new_viewmodel_and_probe_apis`; this test
+    /// covers the runtime helper invoked by the GPUI visibility observer.
+    #[test]
+    fn visibility_change_updates_probe_then_dashboard() {
+        let source = include_str!("app.rs");
+        let helper = source
+            .split("pub fn apply_window_visibility(")
+            .nth(1)
+            .expect("apply_window_visibility must exist")
+            .split("fn debug_save_settings_once")
+            .next()
+            .expect("helper slice must end");
+        let probe_needle = concat!("probe.", "set_window_visibility(visibility)");
+        let command_needle = concat!("Command::Set", "WindowVisibility(visibility)");
+        let probe = helper.find(probe_needle).expect("probe setter");
+        let command = helper.find(command_needle).expect("dashboard command");
+        let notify = helper.find("cx.notify()").expect("repaint");
+        assert!(
+            probe < command && command < notify,
+            "probe -> dashboard -> notify: {helper}"
+        );
+
+        // The command is effect-free, so the same value reaches the dashboard
+        // with no sampling side effect.
+        let command = Command::SetWindowVisibility(WindowVisibility::Hidden);
+        assert!(command.is_effect_free());
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        dashboard.set_window_visibility(WindowVisibility::Visible);
+        assert!(dashboard.apply(command).is_empty());
+        assert_eq!(dashboard.window_visibility(), WindowVisibility::Hidden);
     }
 }
