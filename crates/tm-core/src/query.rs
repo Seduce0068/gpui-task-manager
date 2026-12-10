@@ -5,6 +5,7 @@
 //! index vector and recomputes it only when the snapshot, the sort spec or the
 //! filter actually changes.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use crate::model::{ProcessSnapshot, ProcessStatus};
@@ -200,14 +201,24 @@ impl Filter {
         if query.is_empty() {
             return true;
         }
+        // Fold each token and each haystack exactly once per call. Folding per
+        // search again (as `contains_ignore_case` did) re-normalised the same
+        // token and process strings for every field and every token.
+        let tokens: Vec<(&str, Cow<'_, str>)> = query
+            .split_whitespace()
+            .map(|token| (token, nfc_fold_cow(token)))
+            .collect();
+        let name = nfc_fold_cow(&process.name);
+        let command = nfc_fold_cow(&process.command);
+        let user = process.user.as_deref().map(nfc_fold_cow);
         let pid = process.key.pid.to_string();
-        query.split_whitespace().all(|token| {
-            contains_ignore_case(&process.name, token)
-                || contains_ignore_case(&process.command, token)
-                || process
-                    .user
+        tokens.iter().all(|(token, folded_token)| {
+            let folded_token: &str = folded_token;
+            name.contains(folded_token)
+                || command.contains(folded_token)
+                || user
                     .as_deref()
-                    .is_some_and(|user| contains_ignore_case(user, token))
+                    .is_some_and(|user| user.contains(folded_token))
                 || pid.contains(token)
         })
     }
@@ -229,8 +240,34 @@ pub fn filter_and_sort(
         .map(|(index, _)| index)
         .collect();
 
+    // Text columns fold once per process instead of once per comparison:
+    // sorting performs O(n log n) comparisons, so folding inside the
+    // comparator re-normalised the same names/users at every step.
+    let folded_keys: Option<Vec<Cow<'_, str>>> = match sort.key {
+        SortKey::Name => Some(
+            processes
+                .iter()
+                .map(|process| nfc_fold_cow(&process.name))
+                .collect(),
+        ),
+        SortKey::User => Some(
+            processes
+                .iter()
+                .map(|process| nfc_fold_cow(process.user.as_deref().unwrap_or("")))
+                .collect(),
+        ),
+        _ => None,
+    };
+
     indices.sort_by(|&left, &right| {
-        let ordering = compare(&processes[left], &processes[right], sort.key);
+        let ordering = match (&folded_keys, sort.key) {
+            (Some(keys), SortKey::Name | SortKey::User) => {
+                let left_key: &str = &keys[left];
+                let right_key: &str = &keys[right];
+                left_key.cmp(right_key)
+            }
+            _ => compare(&processes[left], &processes[right], sort.key),
+        };
         let ordering = match sort.direction {
             SortDirection::Ascending => ordering,
             SortDirection::Descending => ordering.reverse(),
@@ -1328,6 +1365,12 @@ fn to_nfc(input: &str) -> String {
 
 /// Case-insensitive canonical key shared by sorting and filtering.
 fn nfc_fold(input: &str) -> String {
+    if input.is_ascii() {
+        // ASCII has no canonical decompositions or combining marks, so NFC
+        // is the identity and only case folding remains. This skips the
+        // `Vec<char>` decomposition/conposition pass in `to_nfc`.
+        return input.to_ascii_lowercase();
+    }
     let mut lowered = String::with_capacity(input.len());
     for ch in input.chars() {
         if ch == '\u{03c2}' {
@@ -1341,19 +1384,40 @@ fn nfc_fold(input: &str) -> String {
     to_nfc(&lowered)
 }
 
+/// Borrowed-when-possible variant of [`nfc_fold`].
+///
+/// Already-lowercase ASCII input (the common process-name/user/token shape)
+/// is returned without allocating; uppercase ASCII allocates only the lowered
+/// copy. Sorting and filtering fold through this so their pre-normalised keys
+/// stay allocation-free in the common case.
+fn nfc_fold_cow(input: &str) -> Cow<'_, str> {
+    if input.is_ascii() && !input.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Borrowed(input)
+    } else {
+        Cow::Owned(nfc_fold(input))
+    }
+}
+
 fn cmp_ignore_case(left: &str, right: &str) -> Ordering {
-    nfc_fold(left).cmp(&nfc_fold(right))
+    let left = nfc_fold_cow(left);
+    let right = nfc_fold_cow(right);
+    let left: &str = &left;
+    let right: &str = &right;
+    left.cmp(right)
 }
 
 fn eq_ignore_case(left: &str, right: &str) -> bool {
     cmp_ignore_case(left, right) == Ordering::Equal
 }
 
+#[cfg(test)]
 fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    nfc_fold(haystack).contains(&nfc_fold(needle))
+    let haystack = nfc_fold_cow(haystack);
+    let needle = nfc_fold_cow(needle);
+    haystack.contains(needle.as_ref() as &str)
 }
 
 /// A row in a flattened process tree view.
@@ -2000,6 +2064,108 @@ mod tests {
         // R1S-DATA-06: `Σ`.to_lowercase() is `σ` but `ς` stays `ς` in Rust.
         assert!(eq_ignore_case("Σ", "ς"));
         assert!(eq_ignore_case("ΟΔΟΣ", "οδος"));
+    }
+
+    #[test]
+    fn nfc_fold_ascii_fast_path_borrows_lowercase_and_folds_uppercase() {
+        // Already-lowercase ASCII is the common process name/token shape: the
+        // fold must not allocate for it.
+        let lower = "firefox";
+        match nfc_fold_cow(lower) {
+            Cow::Borrowed(value) => {
+                assert!(std::ptr::eq(value, lower), "lowercase ASCII must borrow")
+            }
+            Cow::Owned(value) => panic!("lowercase ASCII folded by allocation: {value}"),
+        }
+        assert_eq!(nfc_fold_cow("FireFox"), "firefox");
+        assert_eq!(nfc_fold("FireFox"), "firefox");
+        assert_eq!(nfc_fold("ABC-123_x"), "abc-123_x");
+        assert!(eq_ignore_case("FireFox", "firefox"));
+        assert!(!eq_ignore_case("FireFox", "chromium"));
+        // Non-ASCII input still takes the owned NFC path.
+        assert!(matches!(nfc_fold_cow("café"), Cow::Owned(_)));
+        assert_eq!(nfc_fold_cow("cafe\u{301}"), nfc_fold("café"));
+    }
+
+    #[test]
+    fn name_and_user_sort_use_pre_folded_keys() {
+        // Folding is precomputed per process for text columns; the visible
+        // order (including PID tie-breaks) must match folding per comparison.
+        let mut beta = process(30, "Beta", 0.0, 1);
+        beta.user = Some("Bob".into());
+        let mut alpha_lower = process(10, "alpha", 0.0, 1);
+        alpha_lower.user = None;
+        let mut alpha_upper = process(20, "ALPHA", 0.0, 1);
+        alpha_upper.user = Some("alice".into());
+        let mut cafe_nfc = process(40, "café", 0.0, 1);
+        cafe_nfc.user = Some("carol".into());
+        let mut cafe_nfd = process(50, "cafe\u{301}", 0.0, 1);
+        cafe_nfd.user = Some("Carol".into());
+        let processes = vec![beta, alpha_lower, alpha_upper, cafe_nfc, cafe_nfd];
+
+        let name_asc = SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Ascending,
+        };
+        assert_eq!(
+            filter_and_sort(&processes, &Filter::default(), name_asc),
+            vec![1, 2, 0, 3, 4]
+        );
+        let name_desc = SortSpec {
+            key: SortKey::Name,
+            direction: SortDirection::Descending,
+        };
+        // Direction reverses the folded order; the PID tie-break stays
+        // ascending inside each equal-name group.
+        assert_eq!(
+            filter_and_sort(&processes, &Filter::default(), name_desc),
+            vec![3, 4, 0, 1, 2]
+        );
+        let user_asc = SortSpec {
+            key: SortKey::User,
+            direction: SortDirection::Ascending,
+        };
+        assert_eq!(
+            filter_and_sort(&processes, &Filter::default(), user_asc),
+            vec![1, 2, 0, 3, 4]
+        );
+    }
+
+    #[test]
+    fn matches_folds_tokens_once_across_name_command_user_and_pid() {
+        let mut item = process(4242, "FireFox", 0.0, 1);
+        item.command = "/usr/bin/firefox --profile Work".into();
+        item.user = Some("Alice".into());
+        // Each token matches a different field; all must pass (AND query),
+        // with tokens folded independently of the raw PID-substring rule.
+        for text in [
+            "FIREFOX alice 4242 profile",
+            "firefox ALICE",
+            "4242",
+            "PROFILE work",
+        ] {
+            let filter = Filter {
+                text: text.to_string(),
+                ..Filter::default()
+            };
+            assert!(filter.matches(&item), "{text:?} must match {item:?}");
+        }
+        for text in ["firefox missing", "alice 9999", "chromium"] {
+            let filter = Filter {
+                text: text.to_string(),
+                ..Filter::default()
+            };
+            assert!(!filter.matches(&item), "{text:?} must not match {item:?}");
+        }
+        // A decomposed query token still matches an NFC name through the
+        // pre-folded token path.
+        let mut cafe = process(7, "café", 0.0, 1);
+        cafe.user = Some("Alice".into());
+        let filter = Filter {
+            text: "cafe\u{301} alice".to_string(),
+            ..Filter::default()
+        };
+        assert!(filter.matches(&cafe));
     }
 
     #[test]
