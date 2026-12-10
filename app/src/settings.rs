@@ -500,6 +500,7 @@ fn raw_from_path(path: &Path) -> Option<serde_json::Map<String, serde_json::Valu
 /// explicitly: production passes the snapshot from the last load/save, while
 /// tests pass their own to simulate two instances without racing on
 /// process-wide state. No global state is touched here.
+#[cfg(test)]
 fn save_to_path_with_baseline(
     path: &Path,
     settings: &Settings,
