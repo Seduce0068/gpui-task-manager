@@ -441,6 +441,26 @@ impl TaskManagerApp {
         }
     }
 
+    /// Whether applying `command` may scroll the selected row into view.
+    ///
+    /// Only commands that move the selection or replace the visible row set
+    /// qualify. In particular `Command::Tick` (and every other presentation
+    /// command) must never steal the scroll position: the 2s sampling tick
+    /// would otherwise yank the list back to the selected row while the user
+    /// is reading elsewhere. Selection loss after an ingest is handled
+    /// separately in `request_sample`, which scrolls only when the selected
+    /// key actually changed.
+    fn should_scroll_to_selected(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::Select(_)
+                | Command::SelectRelative(_)
+                | Command::ApplyFilterPreset(_)
+                | Command::SetFilterText(_)
+                | Command::ClearFilter
+        )
+    }
+
     fn handle_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // Only presentation preferences are persisted; sampling ticks and
         // process actions must not touch the disk.
@@ -454,11 +474,14 @@ impl TaskManagerApp {
                 | Command::ToggleTreeView
                 | Command::SetTreeView(_)
         );
+        let scroll_to_selection = Self::should_scroll_to_selected(&command);
         let effects = self.dashboard.apply(command);
         self.execute_effects(effects, cx);
-        if let Some(position) = self.dashboard.selected_visible_index() {
-            self.scroll_handle
-                .scroll_to_item(position, ScrollStrategy::Nearest);
+        if scroll_to_selection {
+            if let Some(position) = self.dashboard.selected_visible_index() {
+                self.scroll_handle
+                    .scroll_to_item(position, ScrollStrategy::Nearest);
+            }
         }
         if persist {
             self.save_settings();
@@ -2725,6 +2748,43 @@ mod tests {
             key_action("backspace", plain(), true, false),
             Some(KeyAction::BackspaceFilter)
         );
+    }
+
+    #[test]
+    fn only_selection_commands_scroll_the_selected_row_into_view() {
+        use tm_viewmodel::FilterPresetId;
+
+        for command in [
+            Command::Select(None),
+            Command::SelectRelative(-1),
+            Command::SelectRelative(1),
+            Command::ApplyFilterPreset(FilterPresetId::All),
+            Command::SetFilterText("firefox".to_string()),
+            Command::ClearFilter,
+        ] {
+            assert!(
+                super::TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must scroll to the selection"
+            );
+        }
+        // The sampling tick (and every presentation-only command) must never
+        // steal the scroll position from a user who scrolled away to read.
+        for command in [
+            Command::Tick,
+            Command::SetPaused(true),
+            Command::ToggleDetails,
+            Command::SetDetailsVisible(false),
+            Command::ToggleTreeView,
+            Command::SetTreeView(true),
+            Command::SetInterval(Duration::from_millis(1_000)),
+            Command::SetWindowVisibility(WindowVisibility::Hidden),
+            Command::CancelKill,
+        ] {
+            assert!(
+                !super::TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must not steal the scroll position"
+            );
+        }
     }
 
     #[test]

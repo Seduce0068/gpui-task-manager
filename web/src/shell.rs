@@ -593,6 +593,21 @@ impl TaskManagerApp {
     }
 
     /// Applies a user intention and executes the effects the shell supports.
+    ///
+    /// Only selection/filter commands scroll the selected row into view;
+    /// `Command::Tick` and other presentation commands never steal the
+    /// scroll position (mirrors the native shell).
+    fn should_scroll_to_selected(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::Select(_)
+                | Command::SelectRelative(_)
+                | Command::ApplyFilterPreset(_)
+                | Command::SetFilterText(_)
+                | Command::ClearFilter
+        )
+    }
+
     fn handle_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // 行を選択したらコンテキストメニューを閉じる。右クリックで開いた直後は
         // Select を発行しないので、開いた瞬間に閉じることはない（R1-I19）。
@@ -614,6 +629,7 @@ impl TaskManagerApp {
                 | Command::ToggleTreeView
                 | Command::SetTreeView(_)
         );
+        let scroll_to_selection = Self::should_scroll_to_selected(&command);
         for effect in self.dashboard.apply(command) {
             match effect {
                 // The sampling loop owns the cadence; a manual sample request is a no-op.
@@ -624,9 +640,11 @@ impl TaskManagerApp {
                 ),
             }
         }
-        if let Some(position) = self.dashboard.selected_visible_index() {
-            self.scroll_handle
-                .scroll_to_item(position, ScrollStrategy::Nearest);
+        if scroll_to_selection {
+            if let Some(position) = self.dashboard.selected_visible_index() {
+                self.scroll_handle
+                    .scroll_to_item(position, ScrollStrategy::Nearest);
+            }
         }
         if persist {
             self.persist_settings();
@@ -3114,6 +3132,38 @@ mod tests {
         );
         assert_eq!(web_key_action("backspace", false), None);
         assert_eq!(web_key_action("a", false), None);
+    }
+
+    #[test]
+    fn only_selection_commands_scroll_the_selected_row_into_view() {
+        use std::time::Duration;
+
+        use tm_viewmodel::FilterPresetId;
+
+        for command in [
+            Command::Select(None),
+            Command::SelectRelative(-1),
+            Command::ApplyFilterPreset(FilterPresetId::All),
+            Command::SetFilterText("firefox".to_string()),
+            Command::ClearFilter,
+        ] {
+            assert!(
+                TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must scroll to the selection"
+            );
+        }
+        for command in [
+            Command::Tick,
+            Command::SetPaused(true),
+            Command::ToggleDetails,
+            Command::SetInterval(Duration::from_millis(1_000)),
+            Command::SetWindowVisibility(tm_core::WindowVisibility::Hidden),
+        ] {
+            assert!(
+                !TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must not steal the scroll position"
+            );
+        }
     }
 
     #[test]
