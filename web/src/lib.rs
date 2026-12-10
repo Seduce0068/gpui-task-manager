@@ -31,6 +31,20 @@ mod widgets;
 #[cfg(target_family = "wasm")]
 use shell::TaskManagerApp;
 
+/// DOM id of the loading overlay declared in `index.html`.
+pub const STARTUP_LOADING_DOM_ID: &str = "tm-web-loading";
+/// DOM id of the startup-error overlay declared in `index.html`.
+///
+/// Deliberately distinct from `settings::SETTINGS_NOTICE_DOM_ID`, the shell's
+/// `status-live` mirror and `body[data-gpui-proof]`: a boot failure must not
+/// corrupt any of those contracts.
+pub const STARTUP_ERROR_DOM_ID: &str = "tm-web-startup-error";
+/// Fixed, redacted text written on a wasm initialisation failure.
+///
+/// No error detail, path, host name or token is echoed — only the console gets
+/// the diagnostic. The text is also safe for the shell's `key=value;` hook.
+pub const STARTUP_ERROR_TEXT: &str = "アプリの初期化に失敗しました。ページを再読込してください。問題が続く場合はブラウザのコンソールを確認してください。";
+
 #[cfg(target_family = "wasm")]
 fn load_fonts(cx: &App) -> anyhow::Result<()> {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
@@ -41,8 +55,49 @@ fn load_fonts(cx: &App) -> anyhow::Result<()> {
     cx.text_system().add_fonts(fonts)
 }
 
+/// Set inside the `app.run` callback so no state is borrowed across its
+/// (potentially `'static`) closure boundary.
 #[cfg(target_family = "wasm")]
-fn run() {
+static WINDOW_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Removes both startup overlay nodes once the first window exists.
+#[cfg(target_family = "wasm")]
+fn mark_startup_ready() {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    if let Some(loading) = document.get_element_by_id(STARTUP_LOADING_DOM_ID) {
+        loading.remove();
+    }
+    if let Some(error) = document.get_element_by_id(STARTUP_ERROR_DOM_ID) {
+        error.remove();
+    }
+}
+
+/// Publishes a fixed, redacted boot failure into the dedicated error node.
+///
+/// This is additive: it never touches `body[data-gpui-proof]`, the settings
+/// notice node or the shell's `aria-live` mirror, so an empty canvas never
+/// masquerades as a successful start.
+#[cfg(target_family = "wasm")]
+fn publish_startup_error_dom() {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    if let Some(loading) = document.get_element_by_id(STARTUP_LOADING_DOM_ID) {
+        loading.remove();
+    }
+    if let Some(error) = document.get_element_by_id(STARTUP_ERROR_DOM_ID) {
+        if error.text_content().as_deref() != Some(STARTUP_ERROR_TEXT) {
+            error.set_text_content(Some(STARTUP_ERROR_TEXT));
+        }
+        let _ = error.remove_attribute("hidden");
+    }
+}
+
+/// Returns `true` only when the application window was created successfully.
+#[cfg(target_family = "wasm")]
+fn run() -> bool {
     // WebPlatform を直接構築する理由:
     // 1. CJK を Canvas フォールバックで描画する `CanvasFontFallback::EmojiAndCjk` を有効にするため
     //    （既定の `Emoji` では日本語が描画されない）。
@@ -56,6 +111,7 @@ fn run() {
     let http_client = std::sync::Arc::new(platform.fetch_http_client());
     let app = Application::with_platform(platform).with_http_client(http_client);
 
+    WINDOW_READY.store(true, std::sync::atomic::Ordering::SeqCst);
     app.run(|cx: &mut App| {
         if let Err(error) = load_fonts(cx) {
             log::error!("フォントのロードに失敗: {error:#}");
@@ -69,16 +125,54 @@ fn run() {
         cx.spawn(async move |_cx| {
             if let Err(error) = window_task.await {
                 log::error!("ウィンドウ作成に失敗: {error:#}");
+                WINDOW_READY.store(false, std::sync::atomic::Ordering::SeqCst);
+                publish_startup_error_dom();
             }
         })
         .detach();
     });
+    WINDOW_READY.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn start() {
-    gpui_platform::web_init();
-    log::info!("tm-web: start()");
-    run();
+    // wasm の panic=abort では catch_unwind が効かないため、通常経路の
+    // `publish_startup_error_dom()` を主たる保証として、ここは追加の保険。
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gpui_platform::web_init();
+        log::info!("tm-web: start()");
+        run()
+    }));
+    match outcome {
+        Ok(true) => mark_startup_ready(),
+        Ok(false) => publish_startup_error_dom(),
+        Err(_) => publish_startup_error_dom(),
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use crate::settings::SETTINGS_NOTICE_DOM_ID;
+
+    #[test]
+    fn startup_error_ids_are_distinct_from_other_dom_hooks() {
+        assert_eq!(STARTUP_LOADING_DOM_ID, "tm-web-loading");
+        assert_eq!(STARTUP_ERROR_DOM_ID, "tm-web-startup-error");
+        assert_ne!(STARTUP_LOADING_DOM_ID, STARTUP_ERROR_DOM_ID);
+        assert_ne!(STARTUP_ERROR_DOM_ID, SETTINGS_NOTICE_DOM_ID);
+        assert_ne!(STARTUP_ERROR_DOM_ID, "data-gpui-proof");
+        assert_ne!(STARTUP_ERROR_DOM_ID, "status-live");
+    }
+
+    #[test]
+    fn startup_error_text_is_fixed_and_redacted() {
+        assert!(STARTUP_ERROR_TEXT.contains("再読込"));
+        assert!(!STARTUP_ERROR_TEXT.contains(';'));
+        assert!(!STARTUP_ERROR_TEXT.contains('\n'));
+        assert!(!STARTUP_ERROR_TEXT.contains("token="));
+        assert!(!STARTUP_ERROR_TEXT.contains("http"));
+        assert!(!STARTUP_ERROR_TEXT.contains("/home/"));
+    }
 }
