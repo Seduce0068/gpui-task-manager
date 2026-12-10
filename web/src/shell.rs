@@ -217,6 +217,44 @@ pub struct TaskManagerApp {
     menu_proof: MenuProof,
 }
 
+/// Resolved intent for one keystroke in the browser shell.
+///
+/// A pure resolver keeps the IME contract testable without a browser event:
+/// [`web_key_action`] returns `None` for every key while a composition is in
+/// flight, so Enter/Esc/arrows reach the browser IME (`composition*` events
+/// on the hidden textarea mirror) instead of being stolen by the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebKeyAction {
+    /// Esc: close the row menu, or clear the filter when none is open.
+    Escape,
+    /// Enter: stop the default newline behaviour (the IME commits itself).
+    Enter,
+    /// Arrow / Page / Home / End: move the selection by this many rows.
+    SelectRelative(i32),
+}
+
+/// Resolves a browser key press (already lower-cased) to a shell action.
+///
+/// `composing` mirrors `FilterInput::is_composing`. While it is set, no key
+/// resolves: Enter commits the candidate, Esc cancels it and arrows move
+/// within the conversion, all in the browser's IME.
+fn web_key_action(key: &str, composing: bool) -> Option<WebKeyAction> {
+    if composing {
+        return None;
+    }
+    match key {
+        "escape" => Some(WebKeyAction::Escape),
+        "enter" => Some(WebKeyAction::Enter),
+        "up" => Some(WebKeyAction::SelectRelative(-1)),
+        "down" => Some(WebKeyAction::SelectRelative(1)),
+        "pageup" => Some(WebKeyAction::SelectRelative(-10)),
+        "pagedown" => Some(WebKeyAction::SelectRelative(10)),
+        "home" => Some(WebKeyAction::SelectRelative(-1_000_000)),
+        "end" => Some(WebKeyAction::SelectRelative(1_000_000)),
+        _ => None,
+    }
+}
+
 impl TaskManagerApp {
     /// Creates the shell. Live mode is selected by `?agent=` in the page URL.
     ///
@@ -604,15 +642,20 @@ impl TaskManagerApp {
     /// `keydown` / `composition*` / `input` を受け取り、[`EntityInputHandler`]
     /// 経由で [`Self::replace_text_in_range`] などへ届く。ここで文字を足すと
     /// 二重挿入になるので、この関数はナビゲーションと Esc だけを担当する。
+    /// IME 変換中（[`FilterInput::is_composing`]）は [`web_key_action`] が
+    /// 何も解決しないため、Enter/Esc/矢印もブラウザ側に渡る。
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform {
             return;
         }
-        match keystroke.key.to_lowercase().as_str() {
-            // Esc: まず行メニューを閉じ、無ければ絞り込みを解除する
-            // （IME 変換中なら変換ごと破棄する）。
-            "escape" => {
+        let action = web_key_action(
+            &keystroke.key.to_lowercase(),
+            self.filter_input.is_composing(),
+        );
+        match action {
+            // Esc: まず行メニューを閉じ、無ければ絞り込みを解除する。
+            Some(WebKeyAction::Escape) => {
                 if self.row_menu.take().is_some() {
                     self.menu_proof = MenuProof::None;
                     self.sync_proof_dom();
@@ -624,32 +667,12 @@ impl TaskManagerApp {
             }
             // Enter: IME の確定はブラウザ側が行う。一覧を閉じるモーダルは無いので
             // ここでは改行の既定動作だけを止める。
-            "enter" => cx.stop_propagation(),
-            "up" => {
-                self.handle_command(Command::SelectRelative(-1), cx);
+            Some(WebKeyAction::Enter) => cx.stop_propagation(),
+            Some(WebKeyAction::SelectRelative(delta)) => {
+                self.handle_command(Command::SelectRelative(delta), cx);
                 cx.stop_propagation();
             }
-            "down" => {
-                self.handle_command(Command::SelectRelative(1), cx);
-                cx.stop_propagation();
-            }
-            "pageup" => {
-                self.handle_command(Command::SelectRelative(-10), cx);
-                cx.stop_propagation();
-            }
-            "pagedown" => {
-                self.handle_command(Command::SelectRelative(10), cx);
-                cx.stop_propagation();
-            }
-            "home" => {
-                self.handle_command(Command::SelectRelative(-1_000_000), cx);
-                cx.stop_propagation();
-            }
-            "end" => {
-                self.handle_command(Command::SelectRelative(1_000_000), cx);
-                cx.stop_propagation();
-            }
-            _ => {}
+            None => {}
         }
     }
 
@@ -3038,6 +3061,60 @@ fn agent_config_from_url() -> Option<AgentConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composing_keys_are_left_to_the_browser_ime() {
+        // While a conversion is in flight the shell must not resolve
+        // Enter/Esc/arrows: the browser IME commits with Enter, cancels
+        // with Esc and moves the candidate selection with the arrows.
+        for key in [
+            "escape",
+            "enter",
+            "backspace",
+            "up",
+            "down",
+            "pageup",
+            "pagedown",
+            "home",
+            "end",
+            "a",
+        ] {
+            assert_eq!(
+                web_key_action(key, true),
+                None,
+                "{key} must reach the IME while composing"
+            );
+        }
+        // Outside a composition the same keys resolve exactly as before.
+        assert_eq!(web_key_action("escape", false), Some(WebKeyAction::Escape));
+        assert_eq!(web_key_action("enter", false), Some(WebKeyAction::Enter));
+        assert_eq!(
+            web_key_action("up", false),
+            Some(WebKeyAction::SelectRelative(-1))
+        );
+        assert_eq!(
+            web_key_action("down", false),
+            Some(WebKeyAction::SelectRelative(1))
+        );
+        assert_eq!(
+            web_key_action("pageup", false),
+            Some(WebKeyAction::SelectRelative(-10))
+        );
+        assert_eq!(
+            web_key_action("pagedown", false),
+            Some(WebKeyAction::SelectRelative(10))
+        );
+        assert_eq!(
+            web_key_action("home", false),
+            Some(WebKeyAction::SelectRelative(-1_000_000))
+        );
+        assert_eq!(
+            web_key_action("end", false),
+            Some(WebKeyAction::SelectRelative(1_000_000))
+        );
+        assert_eq!(web_key_action("backspace", false), None);
+        assert_eq!(web_key_action("a", false), None);
+    }
 
     #[test]
     fn failed_refresh_marks_the_existing_snapshot_stale() {

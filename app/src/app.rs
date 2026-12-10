@@ -593,7 +593,9 @@ impl TaskManagerApp {
         // Help overlay keeps its original priority over filter editing: a bare
         // Esc/F1 always closes it. Modified keys are ignored here as well, so
         // the overlay cannot be dismissed by an IME/shortcut gesture.
-        if self.show_help {
+        // While an IME composition is active, Esc/F1 belong to the input
+        // method (candidate cancel / commit), not to the help overlay.
+        if self.show_help && !self.filter_input.is_composing() {
             let unmodified = !modifiers.control
                 && !modifiers.platform
                 && !modifiers.alt
@@ -610,7 +612,12 @@ impl TaskManagerApp {
         // suppresses navigation and shell shortcuts while the filter is being
         // edited (IME candidate selection included), which is the native half
         // of the cross-shell keyboard contract.
-        let Some(action) = key_action(&key, modifiers, self.filter_editing) else {
+        let Some(action) = key_action(
+            &key,
+            modifiers,
+            self.filter_editing,
+            self.filter_input.is_composing(),
+        ) else {
             // 文字入力・貼り付け・IME 変換は EntityInputHandler が受ける。
             // ここで文字を足すと二重挿入になるので何もしない
             // （stop_propagation するとプラットフォーム側の挿入も止まる）。
@@ -2439,7 +2446,21 @@ enum KeyAction {
 /// only the three text-editing keys are resolved: arrows, Page keys, Home/End
 /// and shell shortcuts must reach the input method / browser instead, matching
 /// the Web shell's rule that navigation never steals text input.
-fn key_action(key: &str, modifiers: Modifiers, editing_text: bool) -> Option<KeyAction> {
+///
+/// `composing` mirrors `FilterInput::is_composing`: while a conversion is in
+/// flight *no* key resolves here — Enter commits the candidate, Esc cancels
+/// it, Backspace edits the marked range and arrows move within it, all inside
+/// the input method. Resolving any of them in the shell (and stopping
+/// propagation) would commit or discard the composition behind the IME's back.
+fn key_action(
+    key: &str,
+    modifiers: Modifiers,
+    editing_text: bool,
+    composing: bool,
+) -> Option<KeyAction> {
+    if composing {
+        return None;
+    }
     if editing_text {
         // Let the platform handle word deletion and other modified editing keys.
         if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
@@ -2554,18 +2575,24 @@ mod tests {
 
     #[test]
     fn ctrl_and_cmd_start_filter_editing() {
-        assert_eq!(key_action("f", ctrl(), false), Some(KeyAction::BeginFilter));
-        assert_eq!(key_action("f", cmd(), false), Some(KeyAction::BeginFilter));
+        assert_eq!(
+            key_action("f", ctrl(), false, false),
+            Some(KeyAction::BeginFilter)
+        );
+        assert_eq!(
+            key_action("f", cmd(), false, false),
+            Some(KeyAction::BeginFilter)
+        );
     }
 
     #[test]
     fn ctrl_and_cmd_request_termination() {
         assert_eq!(
-            key_action("k", ctrl(), false),
+            key_action("k", ctrl(), false, false),
             Some(KeyAction::RequestTerminate)
         );
         assert_eq!(
-            key_action("k", cmd(), false),
+            key_action("k", cmd(), false, false),
             Some(KeyAction::RequestTerminate)
         );
     }
@@ -2586,7 +2613,11 @@ mod tests {
             ("escape", KeyAction::ClearFilter),
         ];
         for (key, action) in expected {
-            assert_eq!(key_action(key, plain(), false), Some(action), "{key}");
+            assert_eq!(
+                key_action(key, plain(), false, false),
+                Some(action),
+                "{key}"
+            );
         }
     }
 
@@ -2597,7 +2628,7 @@ mod tests {
             "up", "down", "pageup", "pagedown", "home", "end", "space", "f1", "f2", "f5",
         ] {
             assert_eq!(
-                key_action(key, plain(), true),
+                key_action(key, plain(), true, false),
                 None,
                 "{key} must not navigate during text input"
             );
@@ -2609,7 +2640,7 @@ mod tests {
         for modifiers in [ctrl(), cmd()] {
             for key in ["f", "k", "up", "f2", "f5"] {
                 assert_eq!(
-                    key_action(key, modifiers, true),
+                    key_action(key, modifiers, true, false),
                     None,
                     "shortcut must not fire during text input: {key}"
                 );
@@ -2620,27 +2651,80 @@ mod tests {
     #[test]
     fn editing_keys_still_work_while_filter_text_is_being_edited() {
         assert_eq!(
-            key_action("escape", plain(), true),
+            key_action("escape", plain(), true, false),
             Some(KeyAction::CancelFilter)
         );
         assert_eq!(
-            key_action("enter", plain(), true),
+            key_action("enter", plain(), true, false),
             Some(KeyAction::CommitFilter)
         );
         assert_eq!(
-            key_action("backspace", plain(), true),
+            key_action("backspace", plain(), true, false),
             Some(KeyAction::BackspaceFilter)
         );
         // Text keystrokes stay with the platform IME / browser input mirror.
-        assert_eq!(key_action("a", plain(), true), None);
-        assert_eq!(key_action("あ", plain(), true), None);
+        assert_eq!(key_action("a", plain(), true, false), None);
+        assert_eq!(key_action("あ", plain(), true, false), None);
     }
 
     #[test]
     fn modified_editing_keys_are_left_to_the_platform() {
         for modifiers in [ctrl(), cmd()] {
-            assert_eq!(key_action("backspace", modifiers, true), None);
+            assert_eq!(key_action("backspace", modifiers, true, false), None);
         }
+    }
+
+    #[test]
+    fn composing_keys_are_left_to_the_input_method() {
+        // During an uncommitted conversion every editing/navigation key must
+        // resolve to nothing so the platform IME receives it: Enter commits
+        // the candidate, Esc cancels it, Backspace edits the marked range
+        // and arrows move the candidate selection.
+        for key in [
+            "escape",
+            "enter",
+            "backspace",
+            "up",
+            "down",
+            "pageup",
+            "pagedown",
+            "home",
+            "end",
+            "space",
+            "f1",
+            "f2",
+            "f5",
+            "f",
+            "k",
+            "a",
+        ] {
+            for editing in [true, false] {
+                assert_eq!(
+                    key_action(key, plain(), editing, true),
+                    None,
+                    "{key} must reach the IME while composing (editing={editing})"
+                );
+            }
+        }
+        for modifiers in [ctrl(), cmd()] {
+            for key in ["escape", "enter", "backspace", "f", "k"] {
+                assert_eq!(key_action(key, modifiers, true, true), None, "{key}");
+            }
+        }
+        // Once the composition commits, the ordinary editing keys resolve
+        // again: the guard is scoped to the marked range, not to edit mode.
+        assert_eq!(
+            key_action("enter", plain(), true, false),
+            Some(KeyAction::CommitFilter)
+        );
+        assert_eq!(
+            key_action("escape", plain(), true, false),
+            Some(KeyAction::CancelFilter)
+        );
+        assert_eq!(
+            key_action("backspace", plain(), true, false),
+            Some(KeyAction::BackspaceFilter)
+        );
     }
 
     #[test]
@@ -2660,7 +2744,7 @@ mod tests {
             },
         ] {
             for key in ["f", "k", "up", "f2"] {
-                assert_eq!(key_action(key, modifiers, false), None, "{key}");
+                assert_eq!(key_action(key, modifiers, false, false), None, "{key}");
             }
         }
     }
