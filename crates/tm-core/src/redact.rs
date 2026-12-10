@@ -157,6 +157,171 @@ pub fn redact_snapshot(snapshot: &mut SystemSnapshot, ids: &RedactionIdentifiers
     }
 }
 
+/// Replaces a known token value with `***` in every process command and name.
+///
+/// A token passed to `tm-agent` as `--token <value>` lives in that process's
+/// argv, which a native probe copies verbatim into `process.command` (and,
+/// depending on the probe, `process.name`) from `/proc/<pid>/cmdline`. Callers
+/// that know the exact value — the agent itself, the native shell via
+/// `TM_AGENT_TOKEN`, the browser via its proof token — must scrub it before any
+/// snapshot is serialised. An empty `token` is a no-op so callers can pass an
+/// unset environment variable without special-casing it.
+///
+/// Matching is a literal, case-sensitive `str::replace`: unlike identifier
+/// redaction we deliberately do *not* lowercase or guess at token shapes. A
+/// partial or case-insensitive match would corrupt unrelated text and could
+/// still leave the real credential in the output.
+pub fn scrub_token_from_snapshot(snapshot: &mut SystemSnapshot, token: &str) {
+    if token.is_empty() {
+        return;
+    }
+    for process in &mut snapshot.processes {
+        if process.command.contains(token) {
+            process.command = process.command.replace(token, "***");
+        }
+        if process.name.contains(token) {
+            process.name = process.name.replace(token, "***");
+        }
+    }
+}
+
+/// Masks token-like values that follow a `--token` / `--token-file` flag in a
+/// process command.
+///
+/// The native shell has no `--token` CLI flag of its own, so it cannot always
+/// know the value handed to `tm-agent`. The value is nevertheless visible in
+/// the agent's argv as copied by [`crate::port::SystemProbe`]; this helper
+/// therefore recovers it from the command string itself and masks it even when
+/// `TM_AGENT_TOKEN` is absent from the shell's environment. Both the separated
+/// (`--token value`) and inline (`--token=value`) forms are covered, as is
+/// `--token-file <path>` (the path is not the credential, but masking it keeps
+/// the argv shape consistent with the already-masked inline form). A quoted
+/// value is masked in full, even when it contains spaces. An unquoted value is
+/// masked up to the next flag or end of line, because argv copied from
+/// `/proc/<pid>/cmdline` has lost its original quotes.
+///
+/// No regex is used: `tm-core` is dependency-light, must stay free of new
+/// dependencies and must compile for `wasm32`. All matching happens on ASCII
+/// byte boundaries, so slicing a command that contains multibyte characters
+/// cannot split a UTF-8 code point.
+pub fn scrub_token_flags_from_snapshot(snapshot: &mut SystemSnapshot) {
+    for process in &mut snapshot.processes {
+        process.command = scrub_token_flags_in_text(&process.command);
+        process.name = scrub_token_flags_in_text(&process.name);
+    }
+}
+
+/// Single-string implementation of [`scrub_token_flags_from_snapshot`].
+fn scrub_token_flags_in_text(command: &str) -> String {
+    const FLAGS: [&str; 2] = ["--token-file", "--token"];
+    let mut out = String::with_capacity(command.len());
+    let mut rest = command;
+    loop {
+        // Locate the earliest occurrence of a flag used as a whole argument:
+        // it must start at a boundary and be followed by a delimiter. This
+        // avoids treating `--token-file` as a `--token` match or masking a
+        // longer unrelated word that merely contains the flag text.
+        let mut best: Option<(usize, &'static str)> = None;
+        for flag in FLAGS {
+            let mut search_from = 0usize;
+            while let Some(relative) = rest[search_from..].find(flag) {
+                let start = search_from + relative;
+                let end = start + flag.len();
+                let at_boundary = start == 0 || rest.as_bytes()[start - 1].is_ascii_whitespace();
+                let followed_by_value = matches!(
+                    rest.as_bytes().get(end),
+                    None | Some(b' ' | b'\t' | b'\n' | b'\r' | b'=' | b'"' | b'\'')
+                );
+                if at_boundary && followed_by_value {
+                    if best.is_none_or(|(position, _)| start < position) {
+                        best = Some((start, flag));
+                    }
+                    break;
+                }
+                search_from = end;
+            }
+        }
+        let Some((position, flag)) = best else {
+            break;
+        };
+        out.push_str(&rest[..position + flag.len()]);
+        let after_flag = &rest[position + flag.len()..];
+        let (value, remaining) = match after_flag.strip_prefix('=') {
+            Some(inline) => {
+                out.push('=');
+                (inline, inline)
+            }
+            None => {
+                let whitespace = after_flag.len() - after_flag.trim_start().len();
+                out.push_str(&after_flag[..whitespace]);
+                let value = &after_flag[whitespace..];
+                (value, value)
+            }
+        };
+        let value_len = token_value_len(value);
+        if value_len > 0 {
+            out.push_str("***");
+        }
+        rest = &remaining[value_len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Byte length of the value that must be masked after a token flag.
+///
+/// Quoted values are one shell argument even when they contain spaces, so the
+/// entire quoted span (quotes included) is masked. An unterminated quote means
+/// the rest of the command belongs to the value; leaving any of it visible
+/// could expose the credential. Unquoted values keep the shell-token boundary
+/// at the next whitespace.
+fn token_value_len(value: &str) -> usize {
+    match value.as_bytes().first() {
+        Some(b'"' | b'\'') => quoted_value_len(value).unwrap_or(value.len()),
+        _ => {
+            // argv copied from /proc/<pid>/cmdline is joined with spaces, so a
+            // value quoted at launch loses its quotes here. Mask every word up
+            // to the next flag instead of stopping at the first whitespace.
+            let mut cursor = value.trim_start();
+            let mut parts = 0usize;
+            let mut pending_ws = 0usize;
+            while let Some(part) = cursor.split_whitespace().next() {
+                if parts > 0 && part.starts_with('-') {
+                    break;
+                }
+                let after = &cursor[part.len()..];
+                pending_ws = after.len() - after.trim_start().len();
+                cursor = after.trim_start();
+                parts += 1;
+            }
+            // Includes leading/inter-word whitespace but keeps the separator
+            // before the next flag so `*** --flag` stays well formed.
+            if parts == 0 {
+                0
+            } else {
+                value.len() - cursor.len() - pending_ws
+            }
+        }
+    }
+}
+
+/// Byte length of a quoted value prefix, including both quotes.
+fn quoted_value_len(value: &str) -> Option<usize> {
+    let quote = *value.as_bytes().first()?;
+    let mut chars = value[1..].char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        // Inside a double-quoted shell word, `\"` is not the closing quote.
+        if quote == b'"' && ch == '\\' && chars.peek().is_some() {
+            chars.next();
+            continue;
+        }
+        if ch as u32 == u32::from(quote) {
+            return Some(1 + index + ch.len_utf8());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +450,170 @@ mod tests {
                 ),
                 expected,
                 "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_token_from_snapshot_masks_exact_value_and_ignores_empty() {
+        let mut snapshot = SystemSnapshot {
+            processes: vec![crate::model::ProcessSnapshot {
+                name: "supersecret123".into(),
+                command: "tm-agent --token supersecret123 --once".into(),
+                ..crate::model::ProcessSnapshot::default()
+            }],
+            ..SystemSnapshot::default()
+        };
+        let before = format!("{snapshot:?}");
+        scrub_token_from_snapshot(&mut snapshot, "");
+        assert_eq!(
+            format!("{snapshot:?}"),
+            before,
+            "empty token must be a no-op"
+        );
+
+        scrub_token_from_snapshot(&mut snapshot, "supersecret123");
+        assert_eq!(snapshot.processes[0].command, "tm-agent --token *** --once");
+        assert_eq!(snapshot.processes[0].name, "***");
+        assert!(!format!("{snapshot:?}").contains("supersecret123"));
+    }
+
+    #[test]
+    fn scrub_token_from_snapshot_does_not_guess_partial_matches() {
+        let mut snapshot = SystemSnapshot {
+            processes: vec![crate::model::ProcessSnapshot {
+                name: "worker".into(),
+                command: "worker --id=abc-secret-xyz".into(),
+                ..crate::model::ProcessSnapshot::default()
+            }],
+            ..SystemSnapshot::default()
+        };
+        // Only the exact value is replaced; an uppercase or partial match is
+        // left alone so unrelated text is never corrupted.
+        scrub_token_from_snapshot(&mut snapshot, "SECRET");
+        assert_eq!(snapshot.processes[0].command, "worker --id=abc-secret-xyz");
+        scrub_token_from_snapshot(&mut snapshot, "secret");
+        assert_eq!(snapshot.processes[0].command, "worker --id=abc-***-xyz");
+    }
+
+    #[test]
+    fn scrub_token_flags_masks_separated_and_inline_forms() {
+        let mut snapshot = SystemSnapshot {
+            processes: vec![
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: "tm-agent --token supersecret123 --once".into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: "tm-agent --token=inline456 --listen 127.0.0.1".into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: "tm-agent --token-file /home/alice/token.txt --redact".into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "worker".into(),
+                    command: "worker --tokenless --tokenish=value".into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+            ],
+            ..SystemSnapshot::default()
+        };
+        scrub_token_flags_from_snapshot(&mut snapshot);
+        assert_eq!(snapshot.processes[0].command, "tm-agent --token *** --once");
+        assert_eq!(
+            snapshot.processes[1].command,
+            "tm-agent --token=*** --listen 127.0.0.1"
+        );
+        assert_eq!(
+            snapshot.processes[2].command,
+            "tm-agent --token-file *** --redact"
+        );
+        assert_eq!(
+            snapshot.processes[3].command, "worker --tokenless --tokenish=value",
+            "flag-like substrings inside other words must stay untouched"
+        );
+    }
+
+    #[test]
+    fn scrub_token_flags_masks_the_whole_quoted_value_including_spaces() {
+        let mut snapshot = SystemSnapshot {
+            processes: vec![
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: r#"tm-agent --token "super secret value" --once"#.into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: r#"tm-agent --token="super secret value" --once"#.into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: r#"tm-agent --token 'single quoted secret' --once"#.into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: r#"tm-agent --token-file "/home/alice/my token.txt" --once"#.into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: r#"tm-agent --token="escaped \"quote\" secret" --once"#.into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "tm-agent".into(),
+                    command: r#"tm-agent --token "unterminated secret"#.into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+                crate::model::ProcessSnapshot {
+                    name: "worker".into(),
+                    // argv has no quotes: every word up to the next flag is
+                    // part of the credential.
+                    command: "worker --token abc def".into(),
+                    ..crate::model::ProcessSnapshot::default()
+                },
+            ],
+            ..SystemSnapshot::default()
+        };
+
+        scrub_token_flags_from_snapshot(&mut snapshot);
+
+        let commands: Vec<&str> = snapshot
+            .processes
+            .iter()
+            .map(|process| process.command.as_str())
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "tm-agent --token *** --once",
+                "tm-agent --token=*** --once",
+                "tm-agent --token *** --once",
+                "tm-agent --token-file *** --once",
+                "tm-agent --token=*** --once",
+                "tm-agent --token ***",
+                "worker --token ***",
+            ]
+        );
+        for secret in [
+            "super secret value",
+            "single quoted secret",
+            "my token.txt",
+            "quote",
+            "unterminated secret",
+            "abc def",
+        ] {
+            assert!(
+                !commands.iter().any(|command| command.contains(secret)),
+                "leaked {secret:?}: {commands:?}"
             );
         }
     }
