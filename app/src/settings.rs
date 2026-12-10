@@ -48,6 +48,14 @@ pub use tm_viewmodel::SETTINGS_VERSION as CURRENT_VERSION;
 // Re-exported so callers can use one canonical type from this module.
 pub use tm_viewmodel::Settings;
 
+// C1-KEYRING: the OS keyring token store lives in its own file next to this
+// one. Declaring it here with an explicit path keeps one canonical caller
+// path (`crate::settings::keyring`) for `main.rs`. Tokens are deliberately
+// NOT part of the settings schema stored by this file.
+#[allow(dead_code)]
+#[path = "keyring.rs"]
+pub mod keyring;
+
 /// Directory name used under the platform configuration root.
 const APP_DIR: &str = "gpui-task-manager";
 /// Settings file name.
