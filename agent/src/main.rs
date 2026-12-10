@@ -208,8 +208,12 @@ fn run() -> Result<(), AgentError> {
     }
 
     if config.once {
-        return print_once(probe.as_mut(), config.redact)
-            .map_err(|message| AgentError::new(ExitCategory::Probe, message));
+        return print_once(
+            probe.as_mut(),
+            config.redact,
+            config.token.as_deref().map(str::trim).unwrap_or(""),
+        )
+        .map_err(|message| AgentError::new(ExitCategory::Probe, message));
     }
 
     let token = match (config.token, config.token_file.as_deref()) {
@@ -321,14 +325,19 @@ fn build_probe(config: &args::Config) -> Result<Box<dyn SystemProbe>, String> {
 }
 
 /// Implements `--once`: one snapshot as JSON on stdout, then exit.
-fn print_once(probe: &mut dyn SystemProbe, redact: bool) -> Result<(), String> {
+fn print_once(probe: &mut dyn SystemProbe, redact: bool, token: &str) -> Result<(), String> {
     // CPU percentages are deltas to the previous sample, so the first sample
     // is a warm-up and is not printed.
     probe.sample().map_err(|err| err.to_string())?;
     std::thread::sleep(WARMUP_INTERVAL);
     let mut snapshot = probe.sample().map_err(|err| err.to_string())?;
     if redact {
-        redact_snapshot(&mut snapshot);
+        redact_snapshot(&mut snapshot, token);
+    } else {
+        // `--once --token <secret>` without `--redact` still publishes stdout
+        // JSON. The token lives in this process's argv, which the probe copies
+        // into `process.command`/`process.name`; scrub it unconditionally.
+        tm_core::redact::scrub_token_from_snapshot(&mut snapshot, token);
     }
     let total = apply_process_limit(&mut snapshot, DEFAULT_PROCESS_LIMIT);
     let envelope = SnapshotEnvelope {
@@ -955,7 +964,12 @@ fn handle_stream_connection(
         let frame = match sample {
             Ok(mut snapshot) => {
                 if state.redact {
-                    redact_snapshot(&mut snapshot);
+                    redact_snapshot(&mut snapshot, &state.token);
+                } else {
+                    // The native probe copies this process's argv into the
+                    // snapshot; a non-redacted stream must not carry --token
+                    // either (same contract as the HTTP/--once paths).
+                    tm_core::redact::scrub_token_from_snapshot(&mut snapshot, &state.token);
                 }
                 let total = apply_process_limit(&mut snapshot, DEFAULT_PROCESS_LIMIT);
                 let envelope = SnapshotEnvelope {
@@ -1104,7 +1118,11 @@ fn snapshot_response(
     match probe.sample() {
         Ok(mut snapshot) => {
             if redact {
-                redact_snapshot(&mut snapshot);
+                redact_snapshot(&mut snapshot, token);
+            } else {
+                // Same argv echo as `--once`: a non-redacted HTTP snapshot
+                // must not carry our own `--token` command line either.
+                tm_core::redact::scrub_token_from_snapshot(&mut snapshot, token);
             }
             let total = apply_process_limit(&mut snapshot, limit);
             let envelope = SnapshotEnvelope {
@@ -1143,7 +1161,7 @@ fn snapshot_response(
 /// The rules live in `tm_core::redact` so the native shell (`--redact`) and
 /// this endpoint cannot drift. Values are captured before redaction and owned
 /// as Strings to avoid borrowing a snapshot we are about to mutate.
-fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot) {
+fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot, token: &str) {
     let original_hostname = snapshot.hostname.clone().unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
     let user = std::env::var("USER")
@@ -1155,6 +1173,8 @@ fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot) {
         hostname: &original_hostname,
     };
     tm_core::redact::redact_snapshot(snapshot, &ids);
+    // "Redacted" evidence must not leak the Bearer token either.
+    tm_core::redact::scrub_token_from_snapshot(snapshot, token);
 }
 
 /// Parses `?limit=`: default [`DEFAULT_PROCESS_LIMIT`], clamped to
@@ -1653,7 +1673,7 @@ mod tests {
             "{home}/private/app --issuer=https://my-host.tail1234.ts.net:8443 --host=my-host"
         );
         snapshot.disks[0].mount_point = format!("{home}/work/project");
-        redact_snapshot(&mut snapshot);
+        redact_snapshot(&mut snapshot, "");
         assert_eq!(snapshot.hostname.as_deref(), Some("host"));
         assert_eq!(snapshot.processes[0].user.as_deref(), Some("user"));
         assert!(!snapshot.processes[0].command.contains(&home));
@@ -1665,7 +1685,7 @@ mod tests {
         // Truncated commands (240 chars) can lose the `.ts.net` suffix.
         snapshot.processes[0].command =
             "app --url=https://host.tail1234.t… --id=tail1234abcd".to_string();
-        redact_snapshot(&mut snapshot);
+        redact_snapshot(&mut snapshot, "");
         assert!(!snapshot.processes[0].command.contains("tail1234"));
         assert!(snapshot.processes[0].command.contains("host"));
     }
