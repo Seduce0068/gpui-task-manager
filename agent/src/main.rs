@@ -753,15 +753,7 @@ fn route(
         return preflight_response(request);
     }
     if !request.method.eq_ignore_ascii_case("GET") {
-        let mut response = http::Response::json(
-            405,
-            "Method Not Allowed",
-            error_body("このエージェントは GET のみ対応しています"),
-        );
-        response
-            .extra_headers
-            .push(("Allow".to_string(), "GET, OPTIONS".to_string()));
-        return response;
+        return method_not_allowed_response();
     }
 
     match request.path.as_str() {
@@ -868,6 +860,27 @@ fn handle_stream_connection(
             trace.finish(response.status);
             return http::write_response(stream, &response);
         }
+    }
+
+    // Same method contract as the ordinary endpoints (see `route`): a
+    // CORS preflight is answered without credentials, and anything other
+    // than GET is rejected before the bearer check, so `OPTIONS` never
+    // surfaces as a spurious 401 and `POST` never opens a stream.
+    if request.method.eq_ignore_ascii_case("OPTIONS") {
+        let mut response = preflight_response(request);
+        if let Some(origin) = allowed_origin {
+            http::add_cors_headers(&mut response, origin);
+        }
+        trace.finish(response.status);
+        return http::write_response(stream, &response);
+    }
+    if !request.method.eq_ignore_ascii_case("GET") {
+        let mut response = method_not_allowed_response();
+        if let Some(origin) = allowed_origin {
+            http::add_cors_headers(&mut response, origin);
+        }
+        trace.finish(response.status);
+        return http::write_response(stream, &response);
     }
 
     let Some(supplied) = auth::request_token(request) else {
@@ -1041,6 +1054,20 @@ fn preflight_response(request: &http::Request) -> http::Response {
     response
         .extra_headers
         .push(("Access-Control-Max-Age".to_string(), "600".to_string()));
+    response
+}
+
+/// `405` for every non-GET, non-OPTIONS method, on ordinary and stream
+/// endpoints alike.
+fn method_not_allowed_response() -> http::Response {
+    let mut response = http::Response::json(
+        405,
+        "Method Not Allowed",
+        error_body("このエージェントは GET のみ対応しています"),
+    );
+    response
+        .extra_headers
+        .push(("Allow".to_string(), "GET, OPTIONS".to_string()));
     response
 }
 
@@ -2295,6 +2322,45 @@ mod tests {
             "GET /api/v1/stream?token=test-token HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
         assert!(query_token.starts_with("HTTP/1.1 401"), "{query_token}");
+        handle.join().expect("demo stream server thread");
+    }
+
+    #[test]
+    fn stream_endpoint_answers_preflight_and_rejects_non_get_methods() {
+        let (address, handle) = spawn_demo_server_with_stream(3);
+
+        // A CORS preflight carries no credentials and must still be
+        // answered like the ordinary endpoints, not rejected as 401.
+        let preflight = send_request(
+            address,
+            "OPTIONS /api/v1/stream HTTP/1.1\r\nOrigin: http://127.0.0.1:5173\r\n\r\n",
+        );
+        assert!(
+            preflight.starts_with("HTTP/1.1 204 No Content"),
+            "{preflight}"
+        );
+        assert!(preflight.contains("Access-Control-Allow-Origin: http://127.0.0.1:5173"));
+        assert!(preflight.contains("Access-Control-Allow-Methods: GET, OPTIONS"));
+
+        let foreign_preflight = send_request(
+            address,
+            "OPTIONS /api/v1/stream HTTP/1.1\r\nOrigin: http://evil.example\r\n\r\n",
+        );
+        assert!(
+            foreign_preflight.starts_with("HTTP/1.1 403 Forbidden"),
+            "{foreign_preflight}"
+        );
+
+        let posted = send_request(
+            address,
+            "POST /api/v1/stream HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+        );
+        assert!(
+            posted.starts_with("HTTP/1.1 405 Method Not Allowed"),
+            "{posted}"
+        );
+        assert!(posted.contains("Allow: GET, OPTIONS"));
+
         handle.join().expect("demo stream server thread");
     }
 }
