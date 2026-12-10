@@ -73,8 +73,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use rustix::io::Errno;
+#[cfg(all(unix, not(target_os = "linux")))]
+use rustix::process::kill_process;
+#[cfg(target_os = "linux")]
+use rustix::process::{pidfd_open, pidfd_send_signal, PidfdFlags};
 #[cfg(unix)]
-use rustix::process::{kill_process, Pid as RustixPid, Signal as RustixSignal};
+use rustix::process::{Pid as RustixPid, Signal as RustixSignal};
 use sysinfo::{
     Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, Pid, ProcessRefreshKind,
     ProcessStatus as SysinfoProcessStatus, ProcessesToUpdate, RefreshKind, System, ThreadKind,
@@ -856,6 +860,30 @@ fn start_time_matches(expected_secs: u64, observed_secs: u64) -> bool {
     expected_secs != 0 && observed_secs == expected_secs
 }
 
+/// Re-reads `key`'s process and verifies its start time against the key.
+///
+/// `Some(pid)` makes sysinfo read the process directly and insert the entry
+/// when it is not known yet, so this also works for processes sampled after
+/// the caller's last snapshot. A missing process or a start time that does
+/// not match (including zero on either side) is `NotFound`.
+fn refresh_and_verify_start_time(system: &mut System, key: ProcessKey) -> Result<(), ControlError> {
+    let sysinfo_pid = Pid::from_u32(key.pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[sysinfo_pid]),
+        true,
+        // `nothing()` enables tasks by default; the start-time check needs
+        // no thread information, so avoid that extra work here too.
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    let Some(process) = system.process(sysinfo_pid) else {
+        return Err(ControlError::NotFound);
+    };
+    if !start_time_matches(key.start_time_secs, process.start_time()) {
+        return Err(ControlError::NotFound);
+    }
+    Ok(())
+}
+
 /// Builds the capability description for a native probe (R2X-P8).
 ///
 /// `supports_network` / `supports_disks` mirror whether the corresponding
@@ -911,28 +939,10 @@ impl SystemProbe for NativeProbe {
             return Err(ControlError::NotFound);
         }
 
-        let sysinfo_pid = Pid::from_u32(pid);
-        // Re-read the process immediately before signalling. `Some(pid)` makes
-        // sysinfo read the process directly and insert the entry when it is
-        // not known yet, so this also works for processes sampled after the
-        // caller's last snapshot.
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::Some(&[sysinfo_pid]),
-            true,
-            // `nothing()` enables tasks by default; the start-time check needs
-            // no thread information, so avoid that extra work here too.
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        let Some(process) = self.system.process(sysinfo_pid) else {
-            return Err(ControlError::NotFound);
-        };
-        if !start_time_matches(key.start_time_secs, process.start_time()) {
-            // The PID now belongs to a different process, or either start
-            // time is unknown (zero); refuse to touch it.
-            return Err(ControlError::NotFound);
-        }
-
-        control_process(process, signal)
+        // The platform branch re-reads the process and re-checks the start
+        // time immediately before signalling; on Linux it additionally pins
+        // the process with a pidfd and verifies again after pinning.
+        control_process(&mut self.system, key, signal)
     }
 
     fn set_window_visibility(&mut self, visibility: WindowVisibility) {
@@ -1008,21 +1018,75 @@ fn thread_count(_process: &sysinfo::Process) -> Option<u32> {
     None
 }
 
+/// Maps a failed Unix signal operation onto a [`ControlError`].
+#[cfg(unix)]
+fn classify_unix_signal_error(operation: &str, err: Errno) -> ControlError {
+    if err == Errno::PERM {
+        ControlError::PermissionDenied
+    } else if err == Errno::SRCH {
+        ControlError::NotFound
+    } else {
+        ControlError::Failed(format!("{operation}: {err}"))
+    }
+}
+
+/// Sends `signal` to the process behind `key` on Linux.
+///
+/// The process is pinned with `pidfd_open` first; the start time is then
+/// verified again through the pidfd's lifetime before the signal is sent
+/// with `pidfd_send_signal`. Pinning closes the window in which the PID
+/// could exit and be recycled between the start-time check and the signal:
+/// a pidfd always refers to the process it was opened for, so after the
+/// pin the signal can never reach a different process that reused the PID.
+/// The pre-pin verification merely avoids pinning a stale key.
+#[cfg(target_os = "linux")]
+fn control_process(
+    system: &mut System,
+    key: ProcessKey,
+    signal: Signal,
+) -> Result<(), ControlError> {
+    refresh_and_verify_start_time(system, key)?;
+    // `from_raw` returns `None` for a PID that does not fit in `pid_t`; such a
+    // process cannot exist. `control` already rejected those PIDs on Unix.
+    let raw_pid = RustixPid::from_raw(key.pid as i32).ok_or(ControlError::NotFound)?;
+    let pidfd = pidfd_open(raw_pid, PidfdFlags::empty())
+        .map_err(|err| classify_unix_signal_error("pidfd_open", err))?;
+    // Verify again now that the target is pinned: if the original process
+    // exited after pinning, `pidfd_send_signal` fails with ESRCH instead of
+    // hitting a recycled PID, and a start-time mismatch here refuses before
+    // any signal is sent.
+    refresh_and_verify_start_time(system, key)?;
+    pidfd_send_signal(&pidfd, map_signal(signal))
+        .map_err(|err| classify_unix_signal_error("pidfd_send_signal", err))
+}
+
+/// Sends `signal` to the process behind `key` on non-Linux targets.
+///
+/// Verifies the start time, then dispatches to the platform mechanism. The
+/// Windows branch re-verifies the creation time through the opened process
+/// handle before terminating (see `platform_signal`).
+#[cfg(not(target_os = "linux"))]
+fn control_process(
+    system: &mut System,
+    key: ProcessKey,
+    signal: Signal,
+) -> Result<(), ControlError> {
+    refresh_and_verify_start_time(system, key)?;
+    let sysinfo_pid = Pid::from_u32(key.pid);
+    let process = system.process(sysinfo_pid).ok_or(ControlError::NotFound)?;
+    platform_signal(process, signal)
+}
+
 /// Sends `signal` to `process` with the platform's native mechanism.
 ///
 /// The caller has already validated the PID and re-checked the start time.
-#[cfg(unix)]
-fn control_process(process: &sysinfo::Process, signal: Signal) -> Result<(), ControlError> {
+#[cfg(all(unix, not(target_os = "linux")))]
+fn platform_signal(process: &sysinfo::Process, signal: Signal) -> Result<(), ControlError> {
     let pid = process.pid().as_u32();
     // `from_raw` returns `None` for a PID that does not fit in `pid_t`; such a
     // process cannot exist.
     let raw_pid = RustixPid::from_raw(pid as i32).ok_or(ControlError::NotFound)?;
-    match kill_process(raw_pid, map_signal(signal)) {
-        Ok(()) => Ok(()),
-        Err(err) if err == Errno::PERM => Err(ControlError::PermissionDenied),
-        Err(err) if err == Errno::SRCH => Err(ControlError::NotFound),
-        Err(err) => Err(ControlError::Failed(format!("kill: {err}"))),
-    }
+    kill_process(raw_pid, map_signal(signal)).map_err(|err| classify_unix_signal_error("kill", err))
 }
 
 /// Sends `signal` to `process` on Windows.
@@ -1038,7 +1102,7 @@ fn control_process(process: &sysinfo::Process, signal: Signal) -> Result<(), Con
 /// (sysinfo's `Process::kill_with` uses `Command::new("taskkill.exe")`, which
 /// resolves through `PATH`, so it is not used here.)
 #[cfg(windows)]
-fn control_process(process: &sysinfo::Process, signal: Signal) -> Result<(), ControlError> {
+fn platform_signal(process: &sysinfo::Process, signal: Signal) -> Result<(), ControlError> {
     let pid = process.pid().as_u32();
     match signal {
         Signal::Terminate | Signal::Kill => {}
@@ -1128,7 +1192,7 @@ fn taskkill_path() -> std::path::PathBuf {
 /// Fallback for platforms that are neither Unix nor Windows: the probe is
 /// read-only.
 #[cfg(not(any(unix, windows)))]
-fn control_process(_process: &sysinfo::Process, _signal: Signal) -> Result<(), ControlError> {
+fn platform_signal(_process: &sysinfo::Process, _signal: Signal) -> Result<(), ControlError> {
     Err(ControlError::Unsupported)
 }
 
