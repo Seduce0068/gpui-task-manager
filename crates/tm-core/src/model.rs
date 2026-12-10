@@ -274,7 +274,8 @@ impl NetworkSnapshot {
 /// The list is name-based because it has to work identically across the native
 /// and browser probes, and deliberately errs towards treating an unknown
 /// interface as physical (a missing interface in the summary is worse than a
-/// rarely over-counted one).
+/// rarely over-counted one). Numbered bridges (`br0`, `bridge0`, …) are included
+/// because Linux/macOS name software bridges that way.
 pub fn is_virtual_interface(name: &str) -> bool {
     const VIRTUAL_PREFIXES: [&str; 8] = [
         "br-",
@@ -286,12 +287,30 @@ pub fn is_virtual_interface(name: &str) -> bool {
         "tun",
         "tap",
     ];
-    if name == "lo" {
+    // Linux "lo", macOS "lo0". Do not use starts_with("lo"): that would
+    // misclassify physical names such as "local0". Classic bridges are
+    // numbered (`br0`, `br1`, `bridge0`) rather than hyphenated like docker's
+    // `br-<id>`; their counters duplicate the physical link's traffic too.
+    if name == "lo"
+        || name == "lo0"
+        || is_numbered_interface(name, "br")
+        || is_numbered_interface(name, "bridge")
+    {
         return true;
     }
     VIRTUAL_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
+}
+
+/// Returns `true` when `name` is `prefix` followed by one or more ASCII digits.
+///
+/// Restricting the suffix to digits keeps unrelated names such as `local0`,
+/// `broker0` or `bridge-lan` classified as physical.
+fn is_numbered_interface(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// Disk usage for one mounted filesystem.
@@ -836,12 +855,61 @@ mod tests {
             "tailscale0",
             "tun0",
             "tap0",
+            "lo0", // macOS loopback
+            "br0",
+            "br1",
+            "bridge0",
         ] {
             assert!(is_virtual_interface(name), "{name} must be virtual");
         }
         for name in ["enp4s0", "eth0", "wlan0", "wlp3s0", "en0", "wlan1"] {
             assert!(!is_virtual_interface(name), "{name} must be physical");
         }
+    }
+
+    #[test]
+    fn numbered_bridges_are_virtual_without_misclassifying_loopback_like_names() {
+        // `br-<id>` was covered, but classic `br0` / `bridge0` were counted as
+        // physical and their traffic was added to the underlying link twice.
+        for name in ["br0", "br1", "bridge0", "bridge12"] {
+            assert!(is_virtual_interface(name), "{name} must be virtual");
+        }
+        // A digits-only suffix keeps unrelated names physical; "lo" is still
+        // matched exactly, never by a broad prefix.
+        for name in ["lo0", "local0", "broker0", "bridge-lan", "br0a", "eth0"] {
+            assert_eq!(
+                is_virtual_interface(name),
+                name == "lo0",
+                "unexpected classification for {name}"
+            );
+        }
+
+        let network = NetworkSnapshot {
+            interfaces: vec![
+                NetworkInterfaceSnapshot {
+                    name: "eth0".into(),
+                    received_bytes: 100,
+                    transmitted_bytes: 20,
+                },
+                NetworkInterfaceSnapshot {
+                    name: "br0".into(),
+                    received_bytes: 50,
+                    transmitted_bytes: 10,
+                },
+                NetworkInterfaceSnapshot {
+                    name: "bridge0".into(),
+                    received_bytes: 30,
+                    transmitted_bytes: 5,
+                },
+                NetworkInterfaceSnapshot {
+                    name: "lo".into(),
+                    received_bytes: 1,
+                    transmitted_bytes: 2,
+                },
+            ],
+        };
+        assert_eq!(network.physical_totals(), (100, 20));
+        assert_eq!(network.totals(), (181, 37));
     }
 
     #[test]
