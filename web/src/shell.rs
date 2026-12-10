@@ -2998,12 +2998,90 @@ fn overlay_text(message: String, color: u32) -> Div {
         .child(div().text_sm().text_color(rgb(color)).child(message))
 }
 
+// In-memory copy of the `#token=` fragment value (wasm only).
+//
+// The fragment entry is removed from the address bar right after the token
+// is read into memory (see `agent_config_from_url`), so later polls can no
+// longer read it from the URL. This cache is what lets those polls keep
+// presenting the same token; a freshly pasted `#token=` replaces it.
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static URL_FRAGMENT_TOKEN: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_family = "wasm")]
+fn cached_url_token() -> Option<String> {
+    URL_FRAGMENT_TOKEN.with(|cache| cache.borrow().clone())
+}
+
+#[cfg(target_family = "wasm")]
+fn store_url_token(token: Option<String>) {
+    URL_FRAGMENT_TOKEN.with(|cache| *cache.borrow_mut() = token);
+}
+
+/// Removes every `token` parameter from a URL fragment (without the `#`).
+///
+/// Remaining parameters keep their original order and encoding. Pure so the
+/// scrubbing rule is testable on the native host.
+fn fragment_without_token(fragment: &str) -> String {
+    fragment
+        .split('&')
+        .filter(|part| part.split('=').next().unwrap_or("") != "token")
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Returns `href` with any `token` fragment parameter removed.
+///
+/// The `#` itself is dropped when no parameter remains. Pure so the URL
+/// rewrite handed to `history.replaceState` is testable on the native host.
+fn url_without_fragment_token(href: &str) -> String {
+    match href.split_once('#') {
+        None => href.to_string(),
+        Some((base, fragment)) => {
+            let rest = fragment_without_token(fragment);
+            if rest.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}#{rest}")
+            }
+        }
+    }
+}
+
+/// Rewrites the current URL without the `token` fragment parameter.
+///
+/// `replaceState` neither reloads nor adds a history entry, so the sampler
+/// keeps running while the secret disappears from the address bar, from
+/// screenshots and from anything that copies the visible URL.
+#[cfg(target_family = "wasm")]
+fn scrub_url_fragment_token(location: &web_sys::Location) {
+    let Ok(href) = location.href() else {
+        return;
+    };
+    let scrubbed = url_without_fragment_token(&href);
+    if scrubbed == href {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(history) = window.history() else {
+        return;
+    };
+    let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&scrubbed));
+}
+
 /// Reads `?agent=<url>#token=<token>` from the page URL.
 ///
 /// The endpoint comes from the query string; the token comes from the URL
 /// **fragment**, which browsers do not send to the server and do not include in
-/// the `Referer` header. The token is only kept in memory: it is never written
-/// to the DOM, the title, the console or the agent request URL.
+/// the `Referer` header. Right after the token is read into memory it is
+/// scrubbed from the fragment with `history.replaceState`, so the secret does
+/// not linger in the address bar; later polls reuse the in-memory copy (and a
+/// newly pasted `#token=` replaces it). The token is only kept in memory: it
+/// is never written to the DOM, the title, the console or the agent request URL.
 fn agent_config_from_url() -> Option<AgentConfig> {
     #[cfg(target_family = "wasm")]
     {
@@ -3018,15 +3096,32 @@ fn agent_config_from_url() -> Option<AgentConfig> {
         if endpoint.is_empty() {
             return None;
         }
-        let token = location
+        let fragment = location
             .hash()
             .ok()
-            .and_then(|hash| hash.strip_prefix('#').map(str::to_string))
-            .and_then(|fragment| {
-                web_sys::UrlSearchParams::new_with_str(&fragment)
-                    .ok()
-                    .and_then(|params| params.get("token"))
-            });
+            .and_then(|hash| hash.strip_prefix('#').map(str::to_string));
+        let url_token = fragment.as_deref().and_then(|fragment| {
+            web_sys::UrlSearchParams::new_with_str(fragment)
+                .ok()
+                .and_then(|params| params.get("token"))
+        });
+        // Read into memory first, then remove `token` from the address bar.
+        // A token-less fragment reuses the memory copy so the per-cycle
+        // config refresh does not mistake the scrubbed URL for "no token".
+        let token = match url_token {
+            Some(token) if !token.trim().is_empty() => {
+                let token = Some(token);
+                store_url_token(token.clone());
+                token
+            }
+            _ => cached_url_token(),
+        };
+        if fragment
+            .as_deref()
+            .is_some_and(|fragment| fragment_without_token(fragment) != fragment)
+        {
+            scrub_url_fragment_token(&location);
+        }
         Some(AgentConfig::new(endpoint, token))
     }
     #[cfg(not(target_family = "wasm"))]
@@ -3103,6 +3198,39 @@ mod tests {
     fn sort_direction_has_a_textual_name() {
         assert_eq!(a11y_sort_direction(SortDirection::Ascending), "昇順");
         assert_eq!(a11y_sort_direction(SortDirection::Descending), "降順");
+    }
+
+    #[test]
+    fn fragment_token_scrub_removes_only_the_token_parameter() {
+        // The shape the agent prints: a lone `#token=`.
+        assert_eq!(fragment_without_token("token=secret"), "");
+        assert_eq!(
+            url_without_fragment_token(
+                "http://127.0.0.1:5173/?agent=http://127.0.0.1:18787#token=secret"
+            ),
+            "http://127.0.0.1:5173/?agent=http://127.0.0.1:18787"
+        );
+        // Neighbouring parameters survive in order; only `token` goes.
+        assert_eq!(
+            fragment_without_token("foo=1&token=secret&bar=2"),
+            "foo=1&bar=2"
+        );
+        assert_eq!(
+            url_without_fragment_token("http://127.0.0.1:5173/#token=secret&x=1"),
+            "http://127.0.0.1:5173/#x=1"
+        );
+        // No token parameter: unchanged, including look-alike names.
+        assert_eq!(fragment_without_token("tokenx=1&other"), "tokenx=1&other");
+        assert_eq!(
+            url_without_fragment_token("http://127.0.0.1:5173/#tokenx=1"),
+            "http://127.0.0.1:5173/#tokenx=1"
+        );
+        assert_eq!(
+            url_without_fragment_token("http://127.0.0.1:5173/?agent=a"),
+            "http://127.0.0.1:5173/?agent=a"
+        );
+        // A bare `token` flag is scrubbed too and cannot linger as a secret.
+        assert_eq!(fragment_without_token("token&x=1"), "x=1");
     }
 
     #[test]
