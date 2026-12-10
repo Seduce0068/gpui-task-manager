@@ -139,7 +139,8 @@ pub struct Filter {
     pub user: Option<String>,
     /// Exact scheduler state.
     pub status: Option<ProcessStatus>,
-    /// Minimum CPU percentage.
+    /// Minimum CPU percentage. Non-finite thresholds are ignored by
+    /// [`Filter::matches`] instead of silently hiding every row.
     pub min_cpu_percent: Option<f32>,
     /// Minimum resident memory in bytes.
     pub min_memory_bytes: Option<u64>,
@@ -162,8 +163,11 @@ impl Filter {
     pub fn matches(&self, process: &ProcessSnapshot) -> bool {
         if let Some(min_cpu) = self.min_cpu_percent {
             // Normalise the process value only: a negative threshold (e.g. -1.0)
-            // must still match processes displayed as 0.0%.
-            if normalise_percent(process.cpu_percent) < min_cpu {
+            // must still match processes displayed as 0.0%. A non-finite
+            // threshold is not a usable bound: NaN makes every comparison
+            // false and ±Infinity would exclude every finite process, so treat
+            // it as if the field were unset rather than changing the table.
+            if min_cpu.is_finite() && normalise_percent(process.cpu_percent) < min_cpu {
                 return false;
             }
         }
@@ -1783,6 +1787,49 @@ mod tests {
         };
         let sorted = filter_and_sort(&sample(), &filter, SortSpec::default());
         assert_eq!(sorted, vec![2, 0]);
+    }
+
+    #[test]
+    fn non_finite_cpu_threshold_is_ignored_instead_of_hiding_every_row() {
+        let processes = sample();
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let filter = Filter {
+                min_cpu_percent: Some(invalid),
+                ..Filter::default()
+            };
+            // The field is still explicitly set, so `is_active()` is unchanged;
+            // only its use as a numeric bound is suppressed.
+            assert!(filter.is_active());
+            assert_eq!(
+                processes.iter().filter(|p| filter.matches(p)).count(),
+                processes.len(),
+                "non-finite threshold {invalid:?} must not become a real bound"
+            );
+            assert_eq!(
+                filter_and_sort(&processes, &filter, SortSpec::default()).len(),
+                processes.len()
+            );
+        }
+
+        // Finite thresholds keep their inclusive boundary and strict comparison.
+        let inclusive = Filter {
+            min_cpu_percent: Some(12.5),
+            ..Filter::default()
+        };
+        assert_eq!(
+            processes.iter().filter(|p| inclusive.matches(p)).count(),
+            2,
+            "12.5% must be included"
+        );
+        let strict = Filter {
+            min_cpu_percent: Some(12.6),
+            ..Filter::default()
+        };
+        assert_eq!(
+            processes.iter().filter(|p| strict.matches(p)).count(),
+            1,
+            "only the 30% process remains above 12.6%"
+        );
     }
 
     #[test]
