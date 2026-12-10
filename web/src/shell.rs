@@ -328,6 +328,9 @@ impl TaskManagerApp {
             DataSource::Demo(_) => None,
         };
         cx.spawn(async move |this, cx| {
+            // Consecutive non-auth live failures; drives the exponential
+            // backoff below and resets on the first success.
+            let mut consecutive_failures: u32 = 0;
             loop {
                 // `?agent=` / `#token=` can change without a page reload when
                 // the loopback agent is restarted with a fresh token. Re-read
@@ -344,12 +347,29 @@ impl TaskManagerApp {
                 match &live {
                     Some(client) => {
                         let result = client.fetch_snapshot().await;
-                        let alive = this.update(cx, |app, cx| {
+                        let succeeded = result.is_ok();
+                        // `handle_live_result` records `reconnect_required`
+                        // for 401/403 auth rejections; surface it so this
+                        // loop can stop polling a credential that will never
+                        // become valid again until the user re-enters it.
+                        let outcome = this.update(cx, |app, cx| {
                             app.handle_live_result(result);
                             cx.notify();
+                            app.reconnect_required
                         });
-                        if alive.is_err() {
-                            break;
+                        match outcome {
+                            // Auth failure: stop automatic polling. The
+                            // reconnect guidance tells the user to paste the
+                            // fresh `#token=` URL and reload, which starts a
+                            // new sampler with the new credential.
+                            Ok(true) => break,
+                            Ok(false) => {}
+                            Err(_) => break,
+                        }
+                        if succeeded {
+                            consecutive_failures = 0;
+                        } else {
+                            consecutive_failures = consecutive_failures.saturating_add(1);
                         }
                     }
                     None => {
@@ -360,14 +380,18 @@ impl TaskManagerApp {
                         if alive.is_err() {
                             break;
                         }
+                        consecutive_failures = 0;
                     }
                 }
                 // Read *after* the sample so the newest applied interval (preset
                 // click or persisted settings) decides the next wait. Never
                 // freeze the cadence at startup. `effective_interval` also
                 // applies the adaptive power plan as a floor (R1-I11).
+                // After a communication failure the wait backs off
+                // exponentially (capped) instead of hammering a dead agent
+                // at the healthy cadence.
                 let interval = match this.update(cx, |app, _| {
-                    sampler_wait(app.dashboard.effective_interval())
+                    sampler_poll_wait(app.dashboard.effective_interval(), consecutive_failures)
                 }) {
                     Ok(interval) => interval,
                     Err(_) => break,
@@ -2767,6 +2791,28 @@ fn sampler_wait(interval: Duration) -> Duration {
     interval.clamp(MIN_REFRESH_INTERVAL, MAX_REFRESH_INTERVAL)
 }
 
+/// Upper bound for the failure backoff in [`sampler_poll_wait`].
+const SAMPLER_MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Resolves the wait before the next poll.
+///
+/// With no consecutive failures this is exactly [`sampler_wait`]. After
+/// communication failures the base interval doubles per failure
+/// (`base`, `2x`, `4x`, ...) capped at [`SAMPLER_MAX_BACKOFF`], so a dead or
+/// unreachable agent is retried ever more slowly while a healthy agent
+/// keeps the configured cadence. Auth failures never reach this wait: the
+/// sampler stops instead (see `spawn_sampler`).
+fn sampler_poll_wait(interval: Duration, consecutive_failures: u32) -> Duration {
+    let base = sampler_wait(interval);
+    if consecutive_failures <= 1 {
+        return base;
+    }
+    let factor = 1u32 << (consecutive_failures - 1).min(16);
+    base.checked_mul(factor)
+        .unwrap_or(SAMPLER_MAX_BACKOFF)
+        .min(SAMPLER_MAX_BACKOFF)
+}
+
 /// Appends the refresh-interval field to the DOM proof string.
 ///
 /// Additive only: existing `key=value;` pairs stay byte-for-byte identical, so
@@ -3244,6 +3290,32 @@ mod tests {
         assert_eq!(
             sampler_wait(Duration::from_secs(3_600)),
             MAX_REFRESH_INTERVAL
+        );
+    }
+
+    #[test]
+    fn sampler_poll_wait_backs_off_exponentially_and_caps() {
+        let base = Duration::from_secs(1);
+        // Healthy cadence and the first failure keep the configured interval.
+        assert_eq!(sampler_poll_wait(base, 0), base);
+        assert_eq!(sampler_poll_wait(base, 1), base);
+        // Each further consecutive failure doubles the wait.
+        assert_eq!(sampler_poll_wait(base, 2), Duration::from_secs(2));
+        assert_eq!(sampler_poll_wait(base, 3), Duration::from_secs(4));
+        assert_eq!(sampler_poll_wait(base, 4), Duration::from_secs(8));
+        assert_eq!(sampler_poll_wait(base, 5), Duration::from_secs(16));
+        // The cap bounds the wait even for a long outage (and huge counts
+        // cannot overflow the shift or the multiplication).
+        assert_eq!(sampler_poll_wait(base, 6), SAMPLER_MAX_BACKOFF);
+        assert_eq!(sampler_poll_wait(base, u32::MAX), SAMPLER_MAX_BACKOFF);
+        // The base itself is clamped first, at both ends of the range.
+        assert_eq!(
+            sampler_poll_wait(Duration::from_millis(1), 2),
+            MIN_REFRESH_INTERVAL * 2
+        );
+        assert_eq!(
+            sampler_poll_wait(Duration::from_secs(3_600), 3),
+            SAMPLER_MAX_BACKOFF
         );
     }
 
