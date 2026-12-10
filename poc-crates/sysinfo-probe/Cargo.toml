@@ -9,7 +9,7 @@ description = "Runtime proof: sysinfo 0.40.5 sampling cost and available fields 
 [workspace]
 
 [dependencies]
-sysinfo = { version = "=0.40.5", default-features = false, features = [
+sysinfo = { version = "0.40", default-features = false, features = [
     "system",
     "disk",
     "network",

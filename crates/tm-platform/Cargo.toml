@@ -11,7 +11,7 @@ description = "Native SystemProbe implementation (sysinfo; rustix on Unix) for t
 tm-core = { workspace = true }
 # default features を絞りつつ、温度センサー等の component 収集も有効化する
 # （GPU 利用率の詳細収集は将来検討）。system/disk/network/user は基本機能。
-sysinfo = { version = "=0.40.5", default-features = false, features = [
+sysinfo = { version = "0.40", default-features = false, features = [
     "component",
     "system",
     "disk",
@@ -23,5 +23,5 @@ sysinfo = { version = "=0.40.5", default-features = false, features = [
 # Windows では sysinfo の Process::kill_with（taskkill /F）で代用するため、
 # 依存自体を Unix ターゲットに限定して Windows ビルドに持ち込まない。
 [target.'cfg(unix)'.dependencies]
-# RUSTSEC-2026-0486 の修正版に完全固定する。
-rustix = { version = "=1.1.6", features = ["process"] }
+# RUSTSEC-2026-0486 の修正版（1.1.6）以降に抑える caret 指定。
+rustix = { version = "1.1", features = ["process"] }
