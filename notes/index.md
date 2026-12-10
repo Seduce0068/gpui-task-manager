@@ -17,6 +17,11 @@ GPUI Task Manager の調査・検証資料です。設計判断の根拠は本�
 - [residual-tasks-research.md](residual-tasks-research.md) — 全 6 ラウンドの
   クロスレビュー記録（189 所見・根拠・重複統合・妥当性判定・最終バックログ）
 
+## 設計判断
+
+- [r3-settings-file-lock-decision.md](r3-settings-file-lock-decision.md) — 設定ファイルの
+  クロスプロセスロック（fs4 選定理由・不採用候補・実装プロトコル・残リスク）
+
 ## 検証
 
 - [current-state.md](current-state.md) — 2026-11-18 時点の到達点・検証結果・未解決事項の俯瞰
