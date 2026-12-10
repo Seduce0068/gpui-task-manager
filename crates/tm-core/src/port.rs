@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use crate::model::{ProcessKey, SystemSnapshot};
+use crate::model::{ProcessKey, SystemSnapshot, WindowVisibility};
 
 /// Capability-gated section of a shell (R5-I04).
 ///
@@ -271,6 +271,17 @@ pub trait SystemProbe: Send {
         let _ = (key, signal);
         Err(ControlError::Unsupported)
     }
+
+    /// Reports the shell's window visibility to a backend that can use it to
+    /// select a sampling cadence (R3-A).
+    ///
+    /// The default implementation is a no-op so read-only and demo backends
+    /// need not implement it; native backends override it so a hidden window
+    /// actually selects the background plan in the sampling plan embedded in
+    /// each snapshot (R2-PLATFORM-02).
+    fn set_window_visibility(&mut self, visibility: WindowVisibility) {
+        let _ = visibility;
+    }
 }
 
 #[cfg(test)]
@@ -424,6 +435,19 @@ mod tests {
         assert!(info.supports(Section::Disks));
         assert!(info.supports(Section::ProcessControl));
         assert!(!info.supports_signal(Signal::Stop));
+    }
+
+    #[test]
+    fn demo_probe_uses_the_default_no_op_window_visibility() {
+        // R3-A: read-only/demo backends must keep compiling and sampling without
+        // implementing the new port method; the no-op must not advance state.
+        let mut probe = crate::demo::DemoProbe::new();
+        probe.set_window_visibility(WindowVisibility::Hidden);
+        assert_eq!(probe.tick(), 0);
+        probe.sample().expect("demo sample");
+        probe.set_window_visibility(WindowVisibility::Visible);
+        probe.sample().expect("demo sample");
+        assert_eq!(probe.tick(), 2);
     }
 
     #[test]
