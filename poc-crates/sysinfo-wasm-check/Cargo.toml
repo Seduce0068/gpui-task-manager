@@ -8,7 +8,7 @@ description = "Compile check: sysinfo 0.40.5 on wasm32-unknown-unknown (research
 [workspace]
 
 [dependencies]
-sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [profile.dev]
 debug = "line-tables-only"
