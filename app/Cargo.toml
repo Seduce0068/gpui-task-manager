@@ -18,4 +18,14 @@ tm-viewmodel = { workspace = true }
 tm-platform = { path = "../crates/tm-platform", version = "0.1.0" }
 serde_json = { workspace = true }
 
+# C1-KEYRING: native Secret Service (org.freedesktop.secrets) token storage.
+# Caret `6` (latest stable 6.0.0 on crates.io); `default-features = false`
+# keeps the dependency minimal and the explicit `rt-default` + `crypto-rust`
+# features are required because this crate raises `compile_error!` when no
+# crypto feature is selected (6.0 removed 5.2's `rt-async-io-crypto-rust`
+# convenience feature and its `async-io` runtime options). This avoids the
+# OpenSSL backend; the pure-Rust backend needs no system libraries.
+[target.'cfg(unix)'.dependencies]
+secret-service = { version = "6", default-features = false, features = ["rt-default", "crypto-rust"] }
+
 [build-dependencies]
