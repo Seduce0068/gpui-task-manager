@@ -16,7 +16,10 @@
 use std::fmt::Write as _;
 
 use crate::model::{BatteryState, PowerSource, ProcessStatus, SamplingProfile, SystemSnapshot};
-use crate::redact::{redact_snapshot, redact_text, RedactionIdentifiers};
+use crate::redact::{
+    redact_snapshot, redact_text, scrub_token_flags_from_snapshot, RedactionIdentifiers,
+};
+use crate::sanitize::sanitize_snapshot;
 
 /// Header row of the process CSV written by [`snapshot_to_csv`].
 ///
@@ -27,12 +30,16 @@ pub const PROCESS_CSV_HEADER: &str = "sampled_at_unix_millis,pid,start_time_secs
 /// Returns an owned, fully redacted copy of `snapshot`.
 ///
 /// This is the exact data the exporters convert. [`crate::redact::redact_snapshot`]
-/// covers the host name, process user/name/command and disk mount points, but
+/// covers the host name, OS name, kernel version, process user/name/command,
+/// disk mount points, sensor labels, battery names and cgroup labels, but
 /// deliberately leaves network interface names untouched because
 /// `is_virtual_interface()` classifies traffic by name. Classification has
 /// already happened by the time a snapshot is exported, so the exporters also
-/// mask the remaining display strings (OS name, kernel version, interface names
-/// and sensor labels) on their private copy.
+/// mask the interface names on their private copy, scrub `--token`-flag values
+/// from process argv text, and sanitise every display string (control
+/// characters, ANSI sequences, bidi/format characters, truncation). Token
+/// scrubbing runs before sanitisation so truncation cannot leave a partial
+/// token value behind.
 ///
 /// The input snapshot is never mutated and `ids` must be built from values
 /// captured **before** any redaction (see [`RedactionIdentifiers`]).
@@ -42,17 +49,10 @@ pub fn redact_for_export(
 ) -> SystemSnapshot {
     let mut copy = snapshot.clone();
     redact_snapshot(&mut copy, ids);
-    if let Some(os_name) = copy.os_name.take() {
-        copy.os_name = Some(redact_text(&os_name, ids));
-    }
-    if let Some(kernel_version) = copy.kernel_version.take() {
-        copy.kernel_version = Some(redact_text(&kernel_version, ids));
-    }
+    scrub_token_flags_from_snapshot(&mut copy);
+    sanitize_snapshot(&mut copy);
     for interface in &mut copy.network.interfaces {
         interface.name = redact_text(&interface.name, ids);
-    }
-    for component in &mut copy.components {
-        component.label = redact_text(&component.label, ids);
     }
     copy
 }
@@ -695,6 +695,47 @@ mod tests {
     }
 
     #[test]
+    fn redact_for_export_scrubs_token_flags_and_sanitises_display_strings() {
+        let mut snapshot = secret_snapshot();
+        snapshot.processes[0].command = "tm-agent --token supersecret123 --once".into();
+        snapshot.processes[0].name = "evil\u{1b}[31m\u{202e}name\nnext".into();
+        snapshot.processes.push(crate::model::ProcessSnapshot {
+            name: "--token inlinevalue".into(),
+            command: format!("{} --token supersecret123 --once", "x".repeat(200)),
+            ..crate::model::ProcessSnapshot::default()
+        });
+        let redacted = redact_for_export(&snapshot, &secret_ids());
+        // Token-flag values are masked in both command and name, including a
+        // long command whose value sits beyond the display truncation point:
+        // scrubbing runs before sanitisation, so no partial value survives.
+        assert_eq!(redacted.processes[0].command, "tm-agent --token *** --once");
+        assert_eq!(redacted.processes[1].name, "--token ***");
+        assert!(
+            redacted.processes[1].command.contains("--token *** --once"),
+            "long command token must be masked before truncation: {}",
+            redacted.processes[1].command
+        );
+        assert!(
+            !redacted.processes[1].command.contains("supersecret123"),
+            "partial token value leaked: {}",
+            redacted.processes[1].command
+        );
+        // ANSI escapes, bidi controls and raw newlines never reach the output.
+        assert_eq!(redacted.processes[0].name, "evil name next");
+        for output in [
+            snapshot_to_csv(&snapshot, &secret_ids()),
+            snapshot_to_json(&snapshot, &secret_ids()),
+        ] {
+            for leaked in ["supersecret123", "inlinevalue", "\u{1b}", "\u{202e}"] {
+                assert!(
+                    !output.contains(leaked),
+                    "export leaked {leaked:?}: {output}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn csv_export_redacts_every_display_string() {
         let csv = snapshot_to_csv(&secret_snapshot(), &secret_ids());
         for secret in SECRETS {
@@ -762,19 +803,30 @@ mod tests {
             ..crate::model::ProcessSnapshot::default()
         });
         let csv = snapshot_to_csv(&snapshot, &secret_ids());
-        // Header terminator, the quoted CRLF inside the command, and the row
-        // terminator: three LFs total. The CRLF must remain inside one field.
+        // `redact_for_export` sanitises display strings before the CSV layer,
+        // so the command CRLF collapses to a space and never reaches the
+        // writer: only the header and row terminators remain.
         assert_eq!(
             csv.matches('\n').count(),
-            3,
-            "a command newline must stay quoted: {csv}"
+            2,
+            "sanitised command must not contain a raw newline: {csv}"
+        );
+        assert!(
+            !csv.contains('\r'),
+            "sanitised CSV must not contain CR: {csv}"
         );
         assert!(csv.contains("\"a,b\"\"c\""), "{csv}");
-        // The apostrophe sits *inside* the RFC 4180 quotes so a comma or
-        // newline in the value cannot split the field (R29 export audit).
-        assert!(csv.contains("\"'=cmd|' /C calc'!A0\r\nnext\""), "{csv}");
+        // The leading '=' is still neutralised with an apostrophe, so a
+        // spreadsheet cannot interpret the command as a formula.
+        assert!(csv.contains("'=cmd|' /C calc'!A0 next"), "{csv}");
         // Empty Option fields stay empty instead of inventing a value.
-        assert!(csv.contains("0,0,0,,,\"'=cmd|'"), "{csv}");
+        assert!(csv.contains("0,0,0,,,'=cmd|'"), "{csv}");
+        // The RFC 4180 quoting itself is pinned at the helper layer, where a
+        // CRLF can still reach `csv_text` directly (R29 export audit).
+        assert_eq!(
+            csv_text("=cmd|' /C calc'!A0\r\nnext"),
+            "\"'=cmd|' /C calc'!A0\r\nnext\""
+        );
     }
 
     #[test]
@@ -828,12 +880,24 @@ mod tests {
         snapshot.cpu.total_percent = f32::NAN;
         let json = snapshot_to_json(&snapshot, &secret_ids());
         assert_well_formed_json(&json);
+        // Display sanitisation in `redact_for_export` replaces the tab and
+        // newline with spaces before the JSON writer sees the command; quote
+        // and backslash escaping still applies at the writer layer.
         assert!(
-            json.contains("quote \\\" backslash \\\\ tab \\t newline \\n"),
+            json.contains("quote \\\" backslash \\\\ tab newline"),
             "{json}"
+        );
+        assert!(
+            !json.contains("\\t") && !json.contains("\\n"),
+            "sanitised command must carry no escaped control characters: {json}"
         );
         assert!(json.contains("\"cpu_percent\": 0"), "{json}");
         assert!(json.contains("\"total_percent\": 0"), "{json}");
+        // Control-character escaping is pinned at the writer layer, where
+        // such characters can still reach `push_json_string` directly.
+        let mut escaped = String::new();
+        push_json_string(&mut escaped, "tab\tnewline\nquote\"backslash\\");
+        assert_eq!(escaped, "\"tab\\tnewline\\nquote\\\"backslash\\\\\"");
     }
 
     #[test]
