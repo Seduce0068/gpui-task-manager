@@ -640,11 +640,9 @@ impl TaskManagerApp {
                 ),
             }
         }
-        if scroll_to_selection {
-            if let Some(position) = self.dashboard.selected_visible_index() {
-                self.scroll_handle
-                    .scroll_to_item(position, ScrollStrategy::Nearest);
-            }
+        if scroll_to_selection && let Some(position) = self.dashboard.selected_visible_index() {
+            self.scroll_handle
+                .scroll_to_item(position, ScrollStrategy::Nearest);
         }
         if persist {
             self.persist_settings();
