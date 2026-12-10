@@ -160,10 +160,12 @@ fn has_same_field_conflict(
         if key == "version" {
             continue;
         }
-        if let (Some(base_val), Some(disk_val)) = (base.get(&key), disk.get(&key)) {
-            if &ours_val != base_val && disk_val != base_val && &ours_val != disk_val {
-                return true;
-            }
+        if let (Some(base_val), Some(disk_val)) = (base.get(&key), disk.get(&key))
+            && &ours_val != base_val
+            && disk_val != base_val
+            && &ours_val != disk_val
+        {
+            return true;
         }
     }
     false
