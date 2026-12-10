@@ -617,15 +617,17 @@ fn spawn_connection(
 ///
 /// Returns `None` both for an empty connection and for a parse error whose
 /// response has already been written. This is shared by the ordinary request
-/// path and the SSE path so both keep the exact 400/408/431 contract.
+/// path and the SSE path so both keep the exact 400/408/431 contract. An
+/// allowed `Origin` found in the raw head is reflected on those errors; an
+/// unparseable or disallowed one is documented as opaque (no ACAO).
 fn read_request_head(
     stream: &mut TcpStream,
     metrics: &Metrics,
 ) -> io::Result<Option<http::Request>> {
-    match http::read_request(stream) {
+    match http::read_request_with_raw_head(stream) {
         Ok(Some(request)) => Ok(Some(request)),
         Ok(None) => Ok(None),
-        Err(parse_error) => {
+        Err((parse_error, raw_head)) => {
             let (status, reason, message) = match parse_error {
                 http::ParseError::TooLarge => (
                     431,
@@ -641,7 +643,13 @@ fn read_request_head(
             };
             let mut trace = RequestTrace::begin_unknown(metrics);
             trace.finish(status);
-            let response = http::Response::json(status, reason, error_body(message));
+            let mut response = http::Response::json(status, reason, error_body(message));
+            // The head failed to parse, but an Origin may already have arrived.
+            // Reflect it only when it passes the same validation as a successful
+            // request; otherwise leave the response opaque by design (R2-I4).
+            if let Some(origin) = http::allowed_origin_from_raw_head(&raw_head) {
+                http::add_cors_headers(&mut response, &origin);
+            }
             http::write_response(stream, &response)?;
             Ok(None)
         }

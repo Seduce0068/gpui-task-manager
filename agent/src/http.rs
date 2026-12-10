@@ -69,18 +69,42 @@ pub enum ParseError {
 
 /// Reads and parses one request head from `stream`.
 ///
+/// Test-only helper: production uses [`read_request_with_raw_head`] so a parse
+/// failure can still reflect a validated `Origin`.
+///
 /// Returns `Ok(None)` when the peer closed the connection without sending
 /// anything, so an idle health check that connects and hangs up is not an
 /// error.
+#[cfg(test)]
 pub fn read_request(stream: &mut TcpStream) -> Result<Option<Request>, ParseError> {
     read_request_with_timeout(stream, HEAD_TIMEOUT)
 }
 
 /// Same as [`read_request`] with an injectable deadline (used by tests).
+#[cfg(test)]
 fn read_request_with_timeout(
     stream: &mut TcpStream,
     timeout: Duration,
 ) -> Result<Option<Request>, ParseError> {
+    read_head_with_timeout(stream, timeout).map_err(|(error, _)| error)
+}
+
+/// Reads one head, keeping the bytes collected so far when it fails.
+///
+/// The error response for a 400/408/431 is written by the caller, which can
+/// reflect an already-received allowed `Origin` from `raw_head` (R2-I4). The
+/// bytes are otherwise never parsed as a request, so a malformed or oversized
+/// head still gets exactly the same fixed status and body.
+pub fn read_request_with_raw_head(
+    stream: &mut TcpStream,
+) -> Result<Option<Request>, (ParseError, Vec<u8>)> {
+    read_head_with_timeout(stream, HEAD_TIMEOUT)
+}
+
+fn read_head_with_timeout(
+    stream: &mut TcpStream,
+    timeout: Duration,
+) -> Result<Option<Request>, (ParseError, Vec<u8>)> {
     // Enforce the absolute deadline even if a caller forgot to set a socket
     // read timeout: cap each blocking read at the remaining budget.
     let _ = stream.set_read_timeout(Some(timeout.min(READ_TIMEOUT)));
@@ -90,34 +114,38 @@ fn read_request_with_timeout(
     loop {
         if let Some(position) = find_header_end(&buffer) {
             if position > MAX_HEADER_BYTES {
-                return Err(ParseError::TooLarge);
+                return Err((ParseError::TooLarge, buffer));
             }
-            return parse_request(&buffer[..position]).map(Some);
+            let parsed = parse_request(&buffer[..position]);
+            return parsed.map(Some).map_err(|error| (error, buffer));
         }
         if buffer.len() > MAX_HEADER_BYTES {
-            return Err(ParseError::TooLarge);
+            return Err((ParseError::TooLarge, buffer));
         }
         if Instant::now() >= deadline {
-            return Err(ParseError::Timeout);
+            return Err((ParseError::Timeout, buffer));
         }
         let read = stream.read(&mut chunk).map_err(|err| {
-            if matches!(
-                err.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-            ) {
-                ParseError::Timeout
-            } else {
-                ParseError::Malformed
-            }
+            (
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) {
+                    ParseError::Timeout
+                } else {
+                    ParseError::Malformed
+                },
+                Vec::new(),
+            )
         })?;
         if Instant::now() >= deadline {
-            return Err(ParseError::Timeout);
+            return Err((ParseError::Timeout, buffer));
         }
         if read == 0 {
             return if buffer.is_empty() {
                 Ok(None)
             } else {
-                Err(ParseError::Malformed)
+                Err((ParseError::Malformed, buffer))
             };
         }
         buffer.extend_from_slice(&chunk[..read]);
@@ -341,6 +369,54 @@ pub fn is_allowed_origin(origin: &str) -> bool {
         }
     }
     host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
+/// Extracts an allowed `Origin` from a raw (possibly incomplete) request head.
+///
+/// Used only for 400/408/431 responses, where [`parse_request`] failed and no
+/// [`Request`] exists. The same field-name and control-character rules as the
+/// parser are applied, duplicates are rejected as ambiguous, and the value is
+/// reflected only when [`is_allowed_origin`] accepts it. A head that cannot be
+/// interpreted safely yields `None`: the error body stays fixed and no header
+/// line is ever echoed back (R2-I4).
+pub fn allowed_origin_from_raw_head(head: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(head).ok()?;
+    let mut lines = text.split("\r\n");
+    let _request_line = lines.next()?;
+    let mut origin = None;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        // A malformed line is usually the very reason the head failed to parse.
+        // Skip it rather than discarding an otherwise valid Origin: the caller
+        // still validates the origin against the loopback allow-list.
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b':')
+        {
+            return None;
+        }
+        let value = value.trim();
+        if value
+            .bytes()
+            .any(|byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f)
+        {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("Origin") {
+            if origin.is_some() {
+                return None;
+            }
+            origin = Some(value.to_string());
+        }
+    }
+    let origin = origin?;
+    is_allowed_origin(&origin).then_some(origin)
 }
 
 /// Adds the CORS headers that expose a response to an allowed browser origin.
@@ -791,5 +867,56 @@ mod tests {
         assert_eq!(percent_decode("%E3%81%82"), Some("あ".to_string()));
         assert_eq!(percent_decode("%zz"), None);
         assert_eq!(percent_decode("%2"), None);
+    }
+
+    #[test]
+    fn raw_head_origin_is_extracted_only_when_allowed_and_unambiguous() {
+        let raw = b"GET /healthz HTTP/1.1\r\nOrigin: http://127.0.0.1:5173\r\nHost: 127.0.0.1\r\nX-Padding: 1\r\n";
+        assert_eq!(
+            allowed_origin_from_raw_head(raw).as_deref(),
+            Some("http://127.0.0.1:5173")
+        );
+        // Case-insensitive name, disallowed scheme/host, duplicates and control
+        // bytes must all stay opaque; no header value is ever echoed back.
+        assert_eq!(
+            allowed_origin_from_raw_head(b"GET / HTTP/1.1\r\norigin: http://LOCALHOST:9\r\n")
+                .as_deref(),
+            Some("http://LOCALHOST:9")
+        );
+        assert_eq!(
+            allowed_origin_from_raw_head(b"GET / HTTP/1.1\r\nOrigin: https://evil.example\r\n"),
+            None
+        );
+        assert_eq!(
+            allowed_origin_from_raw_head(
+                b"GET / HTTP/1.1\r\nOrigin: http://127.0.0.1:1\r\nORIGIN: http://127.0.0.1:2\r\n"
+            ),
+            None
+        );
+        assert_eq!(
+            allowed_origin_from_raw_head(
+                b"GET / HTTP/1.1\r\nOrigin: http://127.0.0.1:1\r\nX: a\x0db\r\n"
+            ),
+            None
+        );
+        assert_eq!(allowed_origin_from_raw_head(b"GET / HTTP"), None);
+    }
+
+    #[test]
+    fn read_request_with_raw_head_keeps_bytes_on_parse_failure() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let address = listener.local_addr().expect("local addr");
+        let mut client = std::net::TcpStream::connect(address).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept");
+        let raw = b"GET /healthz HTTP/1.1\r\nOrigin: http://localhost:5173\r\nBad Header\r\n\r\n";
+        client.write_all(raw).expect("write malformed head");
+        let (error, kept) = read_request_with_raw_head(&mut server).expect_err("malformed head");
+        assert_eq!(error, ParseError::Malformed);
+        assert_eq!(
+            allowed_origin_from_raw_head(&kept).as_deref(),
+            Some("http://localhost:5173")
+        );
     }
 }
