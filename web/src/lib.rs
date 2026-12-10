@@ -63,11 +63,15 @@ fn run() {
             log::info!("アプリケーションフォントをロードしました (IBM Plex Sans/Mono)");
         }
 
-        if let Err(error) = cx.open_window(WindowOptions::default(), |window, cx| {
+        let window_task = cx.open_window(WindowOptions::default(), |window, cx| {
             cx.new(|cx| TaskManagerApp::new(window, cx))
-        }) {
-            log::error!("ウィンドウ作成に失敗: {error:#}");
-        }
+        });
+        cx.spawn(async move |_cx| {
+            if let Err(error) = window_task.await {
+                log::error!("ウィンドウ作成に失敗: {error:#}");
+            }
+        })
+        .detach();
     });
 }
 
