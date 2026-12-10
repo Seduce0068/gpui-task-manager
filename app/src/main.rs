@@ -14,6 +14,15 @@
 //! token is read from stdin (never argv) and stored in the OS Secret Service
 //! keyring on Linux, then the process exits without opening a window. Only
 //! fixed messages are printed; the token value is never echoed.
+//!
+//! Window-visibility reporting is best-effort and cannot be fully verified at
+//! runtime: the headless backend reports `Hidden` permanently and never fires
+//! a visibility observer, so live changes are not observable there. Even on a
+//! real backend the coverage is OS-dependent — Windows only reports the
+//! minimised state (a fully covered window still reports `Visible`), while
+//! Wayland depends on the `xdg_toplevel` `suspended` state from xdg-shell v6
+//! and never reports `Hidden` on compositors that lack it. Tests therefore
+//! check the pure variant mapping and the wiring, not live OS state.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +34,20 @@ mod ui;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+
+/// Maps GPUI's window visibility to the core enum used by the sampling policy.
+///
+/// The two enums are distinct types with no `From` impl, so both variants are
+/// matched explicitly and no wildcard arm is used: a new variant on either
+/// side becomes a compile error instead of silently falling back to a default
+/// (I4-R3B). The return type is fully qualified because `gpui_kit::*` also
+/// re-exports a same-named enum and a glob import could otherwise shadow it.
+fn core_visibility(visibility: WindowVisibility) -> tm_core::WindowVisibility {
+    match visibility {
+        WindowVisibility::Visible => tm_core::WindowVisibility::Visible,
+        WindowVisibility::Hidden => tm_core::WindowVisibility::Hidden,
+    }
+}
 
 fn main() {
     if handle_cli() {
@@ -110,6 +133,21 @@ fn main() {
         gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| app::TaskManagerApp::new(cx, demo, redact));
             view.update(cx, |this, cx| this.start(cx));
+            // I4-R3B: seed the probe and dashboard from the platform's initial
+            // visibility before observing later changes. The value is read once
+            // here; the observer below uses its own callback argument instead
+            // of re-reading the window while a `&mut Window` is borrowed.
+            let initial = core_visibility(window.visibility());
+            view.update(cx, |this, cx| this.apply_window_visibility(initial, cx));
+            let visibility_view = view.clone();
+            window
+                .observe_window_visibility(move |visibility, _window, cx| {
+                    let converted = core_visibility(visibility);
+                    visibility_view.update(cx, |this, cx| {
+                        this.apply_window_visibility(converted, cx);
+                    });
+                })
+                .detach();
             let focus_handle = view.read(cx).focus_handle().clone();
             focus_handle.focus(window, cx);
             view
@@ -938,5 +976,65 @@ mod tests {
             probe_failure_message(&tm_core::ProbeError::Io("初期化失敗".to_string()))
                 .contains("初期化失敗")
         );
+    }
+
+    /// I4-R3B: the GPUI and core enums have no `From` impl, so the explicit
+    /// two-arm match must cover both variants and no wildcard may hide a new
+    /// variant added later.
+    #[::core::prelude::v1::test]
+    fn gpui_visibility_maps_to_core_visibility_without_wildcard() {
+        assert_eq!(
+            core_visibility(WindowVisibility::Visible),
+            tm_core::WindowVisibility::Visible
+        );
+        assert_eq!(
+            core_visibility(WindowVisibility::Hidden),
+            tm_core::WindowVisibility::Hidden
+        );
+        let source = include_str!("main.rs");
+        let helper = source
+            .split("fn core_visibility(")
+            .nth(1)
+            .expect("core_visibility must exist")
+            .split("fn main() {")
+            .next()
+            .expect("core_visibility slice must end");
+        // Split needles so the assertions cannot match themselves.
+        assert!(!helper.contains(concat!("_", " =>")));
+        assert!(helper.contains(concat!("WindowVisibility::", "Visible")));
+        assert!(helper.contains(concat!("WindowVisibility::", "Hidden")));
+    }
+
+    /// I4-R3B: the initial value and every later observer event must travel
+    /// through the same `apply_window_visibility` path; inside the observer
+    /// the callback argument is used, never a second `window.visibility()`.
+    #[::core::prelude::v1::test]
+    fn open_window_wires_initial_and_observed_visibility() {
+        let source = include_str!("main.rs");
+        let open_window = source
+            .split("gpui_kit::open_window(options, cx, move |window, cx| {")
+            .nth(1)
+            .expect("open_window closure must exist")
+            .split(".detach_and_log_err(cx)")
+            .next()
+            .expect("open_window slice must end");
+        let initial_needle = concat!("core_visibility(", "window.visibility())");
+        let observer_needle = concat!(".observe_window_", "visibility(");
+        for needle in [initial_needle, observer_needle, ".detach()"] {
+            assert!(open_window.contains(needle), "missing: {needle}");
+        }
+        let initial = open_window.find(initial_needle).expect("initial value");
+        let observer = open_window.find(observer_needle).expect("observer");
+        assert!(initial < observer, "seed before registering the observer");
+        let callback = open_window
+            .split(observer_needle)
+            .nth(1)
+            .expect("observer callback")
+            .split(".detach()")
+            .next()
+            .expect("observer callback slice must end");
+        // The callback receives its value as an argument; re-reading the
+        // mutably-borrowed window would race with the refresh path.
+        assert!(!callback.contains(concat!("window.", "visibility()")));
     }
 }
