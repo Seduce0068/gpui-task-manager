@@ -1302,7 +1302,10 @@ impl TaskManagerApp {
                         palette().mantle
                     }))
                     .text_color(rgb(if self.dashboard.tree_view() {
-                        palette().blue
+                        // Blue on a surface fill is ~3.18:1 in the light
+                        // palette. Use the shared WCAG AA guard, as the
+                        // browser shell's filled buttons do.
+                        filled_button_text_color(palette().blue, palette().surface)
                     } else {
                         palette().muted
                     }))
