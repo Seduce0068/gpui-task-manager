@@ -5,12 +5,12 @@ description: gpui-task-manager における cargo-vet（supply-chain 監査）�
 tags: [supply-chain, cargo-vet, security, dependencies]
 status: adopted-initial
 generated: 2026-11-15T14:42:00+09:00
-verified: 2026-11-18T11:36:00+09:00
+verified: 2026-12-12T14:32:00+09:00
 ---
 
 ## 1. 現状（事実）
 
-- **導入状態**: 初期化済み。`cargo-vet 0.10.3`（`cargo install cargo-vet --version 0.10.3 --locked`、2026-11-15）で `cargo vet init` を root / web に実行し、`supply-chain/`（`config.toml` / `audits.toml` / `imports.lock`）を作成。2026-11-18 に root / web とも「未監査ベースラインによる drift 検出」方針へ統一し、全 exempt の `criteria` を `baseline-unreviewed`（root 804 / web 560）に変更、`[policy.<first-party>]` と `[criteria.baseline-unreviewed]` / `[criteria.audited]` を両ストアへ追加した。外部 imports は未使用（`imports.lock` 空）、監査記録なし（`audits.toml` の `[audits]` 空）。`baseline-unreviewed` は「未監査の明示」であり監査済みを意味しない。
+- **導入状態**: 初期化済み。`cargo-vet 0.10.3`（`cargo install cargo-vet --version 0.10.3 --locked`、2026-11-15）で `cargo vet init` を root / web に実行し、`supply-chain/`（`config.toml` / `audits.toml` / `imports.lock`）を作成。2026-11-18 に root / web とも「未監査ベースラインによる drift 検出」方針へ統一し、全 exempt の `criteria` を `baseline-unreviewed` に変更、`[policy.<first-party>]` と `[criteria.baseline-unreviewed]` / `[criteria.audited]` を両ストアへ追加した。外部 imports は未使用（`imports.lock` 空）、監査記録なし（`audits.toml` の `[audits]` 空）。`baseline-unreviewed` は「未監査の明示」であり監査済みを意味しない。2026-12-12 実測: exemption は root 824 / web 576 で、`cargo vet --locked` は両ストアとも成功。
 - **代替/併用中の供給網対策**:
   - `cargo audit` / `cargo-deny`（advisories/bans/licenses/sources、root/web）。CI の deny ジョブは `-A advisory-not-detected` を指定し、root `deny.toml` の ignore が web グラフに現れない場合のノイズ警告を抑制（2026-11-15、`0ee7c37`）。
   - CycloneDX SBOM: [`scripts/generate-sbom.sh`](../scripts/generate-sbom.sh) と CI `sbom` ジョブ
@@ -18,13 +18,13 @@ verified: 2026-11-18T11:36:00+09:00
   - GPUI 系・主要依存の完全ピン運用と `Cargo.lock` コミット
 - **方針の明文化**: `README.md` / `SECURITY.md` / `notes/verification.md` と本メモに「trust 方針・棚卸し・運用手順を定めてから導入し、未監査依存は `baseline-unreviewed` として記録して監査済みと扱わない」を記載済み（2026-11-18 に root / web 統一）。
 
-## 2. 依存棚卸し（`cargo metadata` ベース、2026-11-15 時点のローカル lockfile）
+## 2. 依存棚卸し（`cargo metadata` ベース、2026-12-12 時点のローカル lockfile）
 
 > 数値は現在の `Cargo.lock` / 解決グラフに基づく概算。導入時は再取得すること。
 
-- **総パッケージ数**: 809
+- **総パッケージ数**: 829
 - **ソース内訳**:
-  - crates.io（registry）: 804
+  - crates.io（registry）: 824
   - git: 0（ユニークな name/version/source 組み合わせ: 0）
   - workspace path: 5
   - 非workspace path: 0
@@ -46,7 +46,7 @@ verified: 2026-11-18T11:36:00+09:00
 ## 3. 導入方針（決定済みと残課題）
 
 - [x] **trust root**: 自リポジトリの `supply-chain/` を唯一の trust root とする。外部 imports（Mozilla/Google/Embark 等の公開 audits）は初期状態では使わない（`imports.lock` 空）。imports は「信頼の委譲」であり、将来採用する場合は §8 の評価軸で候補を確認してからにする。
-- [x] **初期方針**: `cargo vet init` により全依存を一括 `exempt` として記録（root 804 / web 560）。2026-11-18 に両ストアの `criteria` を `baseline-unreviewed` へ統一。`baseline-unreviewed` は「未監査の明示」であり「監査済み」ではない。以後は実レビューできた依存から `audits.toml` に記録する。
+- [x] **初期方針**: `cargo vet init` により全依存を一括 `exempt` として記録（初期化時点で root 804 / web 560、2026-12-12 時点は root 824 / web 576）。2026-11-18 に両ストアの `criteria` を `baseline-unreviewed` へ統一。`baseline-unreviewed` は「未監査の明示」であり「監査済み」ではない。以後は実レビューできた依存から `audits.toml` に記録する。
 - [x] **監査基準（criteria）**: 既定の `safe-to-deploy` ではなく、プロジェクト固有の `baseline-unreviewed` を root / web 両ストアで採用（2026-11-18 統一）。`audits.toml` に `[criteria.baseline-unreviewed]`（未監査ベースラインの記録専用で安全性を主張しない）と `[criteria.audited]`（`implies = ["safe-to-deploy", "baseline-unreviewed"]`、実レビュー用ラベル）を定義。`[policy.<first-party>]` で各 first-party crate（root: `gpui-task-manager` / `tm-agent` / `tm-core` / `tm-platform` / `tm-viewmodel`、web: `tm-core` / `tm-viewmodel` / `tm-web`）の依存基準も `baseline-unreviewed` とし、未監査 baseline からの drift を検出する。実監査を記録する場合は `audited`（`safe-to-deploy` を含む）を使い、`baseline-unreviewed` と混同しない。
 - [x] **更新運用**: Dependabot/ピン更新でバージョンが変わると `cargo vet --locked` が失敗する。対応は ①実レビュー（`cargo vet inspect` / `diff`）後に `certify`（`audited` を付与）、②レビュー前なら理由を明記した `add-exemption`（`baseline-unreviewed`）。監査記録の捏造はしない。
 - [x] **CI 統合**: 共通 `rust-gates.yml@v1` の `extra_gates` 入力で `cargo vet --locked`（root / web）を必須化（共通ワークフロー側の変更は不要）。`cargo-vet` は `taiki-e/install-action` 未対応のため `cargo install cargo-vet --version 0.10.3 --locked` で導入。ローカルは `scripts/check.sh` に optional ゲートとして追加（cargo-vet 未導入環境では skip）。
@@ -63,7 +63,7 @@ verified: 2026-11-18T11:36:00+09:00
 
 ## 5. リスクと留意点
 
-- パッケージ数が多く（809）、初期コストが高い。形式的な exempt 量産は安心感だけを与えうるため、目的（何を保証したいか）を先に定義する。
+- パッケージ数が多く（829）、初期コストが高い。形式的な exempt 量産は安心感だけを与えうるため、目的（何を保証したいか）を先に定義する。
 - 現時点で git/非workspace path 依存は 0 件だが、将来追加された場合は registry 前提の imports だけでは扱えない可能性がある。
 - `cargo-vet` は `cargo-audit`/`cargo-deny` と目的が重なる部分と異なる部分がある（既知脆弱性 DB、ポリシー/ライセンス/ban、監査連鎖）。置換ではなく補完として位置づける。
 
@@ -141,7 +141,7 @@ PY
 3. 採用する場合でも、`cargo-vet` ツールバージョン・imports 参照・自組織方針を固定/記録する。
 4. 初期導入 PR では `cargo vet init`/設定/運用文書/CI 方針を分離し、未レビュー依存の監査済み化を行わない。
 
-**2026-11-18 時点の状況**: root / web とも未監査ベースライン（`baseline-unreviewed`）による drift 検出方針へ統一済み（全依存 exempt、root 804 / web 560、imports 未使用、監査記録なし、両ストアで `cargo vet --locked` 成功）。trust/imports 候補の採否は未決で、上記は将来の評価軸。実レビューなしの `audit` 作成は行わない。
+**2026-12-12 時点の状況**: root / web とも未監査ベースライン（`baseline-unreviewed`）による drift 検出方針へ統一済み（全依存 exempt、root 824 / web 576、imports 未使用、監査記録なし、両ストアで `cargo vet --locked` 成功）。trust/imports 候補の採否は未決で、上記は将来の評価軸。実レビューなしの `audit` 作成は行わない。
 
 ### 8.1 外部 imports 候補の一次調査（事実確認のみ・採否未決、2026-11-15）
 

@@ -1284,3 +1284,17 @@
 
 - status 代入を set_status へ集約、export redact の全フィールド検査、help の
   終了コード/ライセンス表記を修正。tm-core 132 / viewmodel 63 / app 61 passed。
+
+## 2026-12-12（web の cargo-vet exemption 復旧と件数の実測更新）
+
+- Dependabot 更新でバージョンが上がった web 依存 11 件（cc 1.14.0 /
+  find-msvc-tools 0.1.18 / gimli 0.34.1 / mio 1.2.6 / moxcms 0.8.2 /
+  pxfm 0.2.1 / roxmltree 0.21.3 / siphasher 1.0.5 / socket2 0.6.6 /
+  tracing-attributes 0.1.32 / tracing-core 0.1.37）の exemption を、
+  `cargo vet regenerate exemptions --locked` で新バージョンへ更新した
+  （`criteria` は `baseline-unreviewed` のまま。`audits.toml` への監査記録の
+  追加はなし、`Cargo.toml` / `Cargo.lock` は変更なし）。
+- `cargo vet --locked` は root 824 / web 576 exempted で両ストアとも成功。
+  `SECURITY.md` / `notes/cargo-vet-adoption.md` / `notes/current-state.md` の
+  exemption 件数と `cargo metadata` 棚卸し値（総 829 / crates.io 824 /
+  workspace path 5）を実測値へ更新した。
