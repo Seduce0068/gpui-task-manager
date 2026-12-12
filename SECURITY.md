@@ -117,9 +117,9 @@ chmod 600 ~/.config/tm-agent.token
   ジョブで供給網可視性を確保する。
 - **cargo-vet**: root / web とも初期化済み（`cargo-vet 0.10.3`、`supply-chain/`）。
   2026-11-18 に両ストアを `baseline-unreviewed`（未監査ベースラインによる drift
-  検出）方針へ統一。全依存を `exempt`（root 804 / web 560、`criteria = "baseline-unreviewed"`）
-  として記録し、`safe-to-deploy` を主張しない。外部 imports は未使用
-  （盲目的な信頼委譲を避ける）。未監査依存を「監査済み」として記録しない
+  検出）方針へ統一。全依存を `exempt`（2026-12-12 実測で root 824 / web 576、
+  `criteria = "baseline-unreviewed"`）として記録し、`safe-to-deploy` を主張しない。
+  外部 imports は未使用（盲目的な信頼委譲を避ける）。未監査依存を「監査済み」として記録しない
   （監査記録の捏造をしない）。実レビュー時は `audited`（`safe-to-deploy` を含む）
   を付与し、`baseline-unreviewed` と混同しない。検証は `cargo vet --locked`
   （root / web）。依存更新時は ①実レビュー後に `certify`、②レビュー前なら理由付き
