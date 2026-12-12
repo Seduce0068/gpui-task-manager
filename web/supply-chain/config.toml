@@ -249,7 +249,7 @@ version = "0.28.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.cc]]
-version = "1.13.0"
+version = "1.14.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.cfg-if]]
@@ -481,7 +481,7 @@ version = "0.3.7"
 criteria = "baseline-unreviewed"
 
 [[exemptions.find-msvc-tools]]
-version = "0.1.17"
+version = "0.1.18"
 criteria = "baseline-unreviewed"
 
 [[exemptions.flate2]]
@@ -602,7 +602,7 @@ version = "0.14.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.gimli]]
-version = "0.34.0"
+version = "0.34.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.gl_generator]]
@@ -1018,11 +1018,11 @@ version = "0.9.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.mio]]
-version = "1.2.5"
+version = "1.2.6"
 criteria = "baseline-unreviewed"
 
 [[exemptions.moxcms]]
-version = "0.8.1"
+version = "0.8.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.multiversion]]
@@ -1346,7 +1346,7 @@ version = "1.0.18"
 criteria = "baseline-unreviewed"
 
 [[exemptions.pxfm]]
-version = "0.1.30"
+version = "0.2.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.qoi]]
@@ -1478,7 +1478,7 @@ version = "0.8.53"
 criteria = "baseline-unreviewed"
 
 [[exemptions.roxmltree]]
-version = "0.21.2"
+version = "0.21.3"
 criteria = "baseline-unreviewed"
 
 [[exemptions.rustc-demangle]]
@@ -1606,7 +1606,7 @@ version = "0.2.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.siphasher]]
-version = "1.0.4"
+version = "1.0.5"
 criteria = "baseline-unreviewed"
 
 [[exemptions.skrifa]]
@@ -1638,7 +1638,7 @@ version = "0.3.7"
 criteria = "baseline-unreviewed"
 
 [[exemptions.socket2]]
-version = "0.6.5"
+version = "0.6.6"
 criteria = "baseline-unreviewed"
 
 [[exemptions.spin]]
@@ -1806,11 +1806,11 @@ version = "0.1.44"
 criteria = "baseline-unreviewed"
 
 [[exemptions.tracing-attributes]]
-version = "0.1.31"
+version = "0.1.32"
 criteria = "baseline-unreviewed"
 
 [[exemptions.tracing-core]]
-version = "0.1.36"
+version = "0.1.37"
 criteria = "baseline-unreviewed"
 
 [[exemptions.ttf-parser]]
