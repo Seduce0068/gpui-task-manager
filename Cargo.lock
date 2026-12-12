@@ -6952,6 +6952,7 @@ dependencies = [
  "rustix",
  "sysinfo 0.40.5",
  "tm-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
