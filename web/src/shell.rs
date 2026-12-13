@@ -217,6 +217,44 @@ pub struct TaskManagerApp {
     menu_proof: MenuProof,
 }
 
+/// Resolved intent for one keystroke in the browser shell.
+///
+/// A pure resolver keeps the IME contract testable without a browser event:
+/// [`web_key_action`] returns `None` for every key while a composition is in
+/// flight, so Enter/Esc/arrows reach the browser IME (`composition*` events
+/// on the hidden textarea mirror) instead of being stolen by the shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WebKeyAction {
+    /// Esc: close the row menu, or clear the filter when none is open.
+    Escape,
+    /// Enter: stop the default newline behaviour (the IME commits itself).
+    Enter,
+    /// Arrow / Page / Home / End: move the selection by this many rows.
+    SelectRelative(i32),
+}
+
+/// Resolves a browser key press (already lower-cased) to a shell action.
+///
+/// `composing` mirrors `FilterInput::is_composing`. While it is set, no key
+/// resolves: Enter commits the candidate, Esc cancels it and arrows move
+/// within the conversion, all in the browser's IME.
+fn web_key_action(key: &str, composing: bool) -> Option<WebKeyAction> {
+    if composing {
+        return None;
+    }
+    match key {
+        "escape" => Some(WebKeyAction::Escape),
+        "enter" => Some(WebKeyAction::Enter),
+        "up" => Some(WebKeyAction::SelectRelative(-1)),
+        "down" => Some(WebKeyAction::SelectRelative(1)),
+        "pageup" => Some(WebKeyAction::SelectRelative(-10)),
+        "pagedown" => Some(WebKeyAction::SelectRelative(10)),
+        "home" => Some(WebKeyAction::SelectRelative(-1_000_000)),
+        "end" => Some(WebKeyAction::SelectRelative(1_000_000)),
+        _ => None,
+    }
+}
+
 impl TaskManagerApp {
     /// Creates the shell. Live mode is selected by `?agent=` in the page URL.
     ///
@@ -572,7 +610,7 @@ impl TaskManagerApp {
             .border_1()
             .border_color(rgb(palette().surface))
             .bg(rgb(palette().mantle))
-            .text_color(rgb(palette().blue))
+            .text_color(rgb(on_fill_text_color(palette().blue, palette().mantle)))
             .hover(|style| {
                 style
                     .bg(rgb(palette().surface))
@@ -586,6 +624,21 @@ impl TaskManagerApp {
     }
 
     /// Applies a user intention and executes the effects the shell supports.
+    ///
+    /// Only selection/filter commands scroll the selected row into view;
+    /// `Command::Tick` and other presentation commands never steal the
+    /// scroll position (mirrors the native shell).
+    fn should_scroll_to_selected(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::Select(_)
+                | Command::SelectRelative(_)
+                | Command::ApplyFilterPreset(_)
+                | Command::SetFilterText(_)
+                | Command::ClearFilter
+        )
+    }
+
     fn handle_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // 行を選択したらコンテキストメニューを閉じる。右クリックで開いた直後は
         // Select を発行しないので、開いた瞬間に閉じることはない（R1-I19）。
@@ -607,6 +660,7 @@ impl TaskManagerApp {
                 | Command::ToggleTreeView
                 | Command::SetTreeView(_)
         );
+        let scroll_to_selection = Self::should_scroll_to_selected(&command);
         for effect in self.dashboard.apply(command) {
             match effect {
                 // The sampling loop owns the cadence; a manual sample request is a no-op.
@@ -617,7 +671,7 @@ impl TaskManagerApp {
                 ),
             }
         }
-        if let Some(position) = self.dashboard.selected_visible_index() {
+        if scroll_to_selection && let Some(position) = self.dashboard.selected_visible_index() {
             self.scroll_handle
                 .scroll_to_item(position, ScrollStrategy::Nearest);
         }
@@ -635,15 +689,20 @@ impl TaskManagerApp {
     /// `keydown` / `composition*` / `input` を受け取り、[`EntityInputHandler`]
     /// 経由で [`Self::replace_text_in_range`] などへ届く。ここで文字を足すと
     /// 二重挿入になるので、この関数はナビゲーションと Esc だけを担当する。
+    /// IME 変換中（[`FilterInput::is_composing`]）は [`web_key_action`] が
+    /// 何も解決しないため、Enter/Esc/矢印もブラウザ側に渡る。
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.control || keystroke.modifiers.alt || keystroke.modifiers.platform {
             return;
         }
-        match keystroke.key.to_lowercase().as_str() {
-            // Esc: まず行メニューを閉じ、無ければ絞り込みを解除する
-            // （IME 変換中なら変換ごと破棄する）。
-            "escape" => {
+        let action = web_key_action(
+            &keystroke.key.to_lowercase(),
+            self.filter_input.is_composing(),
+        );
+        match action {
+            // Esc: まず行メニューを閉じ、無ければ絞り込みを解除する。
+            Some(WebKeyAction::Escape) => {
                 if self.row_menu.take().is_some() {
                     self.menu_proof = MenuProof::None;
                     self.sync_proof_dom();
@@ -655,32 +714,12 @@ impl TaskManagerApp {
             }
             // Enter: IME の確定はブラウザ側が行う。一覧を閉じるモーダルは無いので
             // ここでは改行の既定動作だけを止める。
-            "enter" => cx.stop_propagation(),
-            "up" => {
-                self.handle_command(Command::SelectRelative(-1), cx);
+            Some(WebKeyAction::Enter) => cx.stop_propagation(),
+            Some(WebKeyAction::SelectRelative(delta)) => {
+                self.handle_command(Command::SelectRelative(delta), cx);
                 cx.stop_propagation();
             }
-            "down" => {
-                self.handle_command(Command::SelectRelative(1), cx);
-                cx.stop_propagation();
-            }
-            "pageup" => {
-                self.handle_command(Command::SelectRelative(-10), cx);
-                cx.stop_propagation();
-            }
-            "pagedown" => {
-                self.handle_command(Command::SelectRelative(10), cx);
-                cx.stop_propagation();
-            }
-            "home" => {
-                self.handle_command(Command::SelectRelative(-1_000_000), cx);
-                cx.stop_propagation();
-            }
-            "end" => {
-                self.handle_command(Command::SelectRelative(1_000_000), cx);
-                cx.stop_propagation();
-            }
-            _ => {}
+            None => {}
         }
     }
 
@@ -873,7 +912,7 @@ impl TaskManagerApp {
                                 "ブラウザ版（読み取り専用）",
                             )),
                     )
-                    .child(div().text_xs().text_color(rgb(palette().muted)).child(
+                    .child(div().text_xs().text_color(rgb(on_fill_text_color(palette().muted, palette().base))).child(
                         "gpui-pre 0.3.12 / wasm32-unknown-unknown / wgpu (WebGPU→WebGL2 fallback)",
                     )),
             )
@@ -893,7 +932,7 @@ impl TaskManagerApp {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().muted))
+                                    .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
                                     .child(format!("{os} / {kernel}")),
                             ),
                     )
@@ -943,7 +982,7 @@ impl TaskManagerApp {
                             .border_1()
                             .border_color(rgb(palette().surface))
                             .bg(rgb(palette().surface_hi))
-                            .text_color(rgb(palette().text))
+                            .text_color(rgb(on_fill_text_color(palette().text, palette().surface_hi)))
                             .hover(|style| style.bg(rgb(palette().surface)))
                             .on_click(cx.listener(|this, _event, window, cx| {
                                 this.focus_handle.focus(window, cx);
@@ -1039,13 +1078,19 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(usage_color(cpu_total)))
+                                .text_color(rgb(on_fill_text_color(
+                                    usage_color(cpu_total),
+                                    palette().mantle,
+                                )))
                                 .child(format::format_percent(cpu_total)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child(format!("{} コア{}", cores.len(), frequency_label)),
                         ),
                 )
@@ -1075,7 +1120,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child(format!("Load {}", format::format_load_average(load))),
                 ),
         )
@@ -1104,13 +1149,19 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(usage_color(mem_percent)))
+                                .text_color(rgb(on_fill_text_color(
+                                    usage_color(mem_percent),
+                                    palette().mantle,
+                                )))
                                 .child(format::format_percent(mem_percent)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child(format::format_used_of_total(mem_used, mem_total)),
                         ),
                 )
@@ -1124,7 +1175,7 @@ impl TaskManagerApp {
                     h_flex()
                         .justify_between()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child("スワップ")
                         .child(format::format_used_of_total(swap_used, swap_total)),
                 )
@@ -1146,7 +1197,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child(format!("空き {}", format::format_bytes(mem_free))),
                 ),
         )
@@ -1175,13 +1226,19 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(palette().teal))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().teal,
+                                    palette().mantle,
+                                )))
                                 .child(format::format_rate(rx_rate)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child("受信"),
                         ),
                 )
@@ -1201,13 +1258,19 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(palette().peach))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().peach,
+                                    palette().mantle,
+                                )))
                                 .child(format::format_rate(tx_rate)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child("送信"),
                         ),
                 )
@@ -1252,7 +1315,10 @@ impl TaskManagerApp {
                             h_flex()
                                 .justify_between()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child(mount.clone())
                                 .child(format!("{percent:.0}%")),
                         )
@@ -1363,7 +1429,7 @@ impl TaskManagerApp {
             if composing_active {
                 field_children.push(
                     div()
-                        .text_color(rgb(palette().blue))
+                        .text_color(rgb(on_fill_text_color(palette().blue, palette().mantle)))
                         .underline()
                         .child(composing.clone()),
                 );
@@ -1414,7 +1480,7 @@ impl TaskManagerApp {
                         // Same guard as `widgets::pill`: light blue-on-surface is 3.18:1.
                         filled_button_text_color(palette().blue, palette().surface)
                     } else {
-                        palette().muted
+                        on_fill_text_color(palette().muted, palette().mantle)
                     }))
                     .hover(|style| {
                         style
@@ -1460,7 +1526,7 @@ impl TaskManagerApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("検索"),
             )
             .child(
@@ -1471,14 +1537,19 @@ impl TaskManagerApp {
                     .min_w_0()
                     .text_sm()
                     .text_color(rgb(if field_is_empty {
-                        palette().dim
+                        on_fill_text_color(palette().dim, palette().mantle)
                     } else {
                         palette().text
                     }))
                     .truncate()
                     .children(field_children),
             )
-            .child(div().text_xs().text_color(rgb(hint_color)).child(hint));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(on_fill_text_color(hint_color, palette().mantle)))
+                    .child(hint),
+            );
 
         h_flex()
             .justify_between()
@@ -1499,7 +1570,7 @@ impl TaskManagerApp {
                                 a11y_sort_direction(sort.direction)
                             ))
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
                             .child(format!(
                                 "ソート: {} {}",
                                 sort.key.label(),
@@ -1513,7 +1584,10 @@ impl TaskManagerApp {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().dim))
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().dim,
+                                        palette().base,
+                                    )))
                                     .child("更新間隔"),
                             )
                             .children(interval_buttons),
@@ -1543,7 +1617,7 @@ impl TaskManagerApp {
                             .text_color(rgb(if self.dashboard.tree_view() {
                                 filled_button_text_color(palette().blue, palette().surface)
                             } else {
-                                palette().muted
+                                on_fill_text_color(palette().muted, palette().mantle)
                             }))
                             .hover(|style| {
                                 style
@@ -1585,7 +1659,7 @@ impl TaskManagerApp {
                             .text_color(rgb(if self.dashboard.details_visible() {
                                 filled_button_text_color(palette().blue, palette().surface)
                             } else {
-                                palette().muted
+                                on_fill_text_color(palette().muted, palette().mantle)
                             }))
                             .hover(|style| {
                                 style
@@ -1604,7 +1678,7 @@ impl TaskManagerApp {
                             .role(Role::Label)
                             .aria_label(format!("表示 {} 件", self.dashboard.visible_count()))
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
                             .child(format!("表示 {} 件", self.dashboard.visible_count())),
                     )
                     .child(self.export_button(ExportFormat::Csv, "export-csv-web", cx))
@@ -1710,7 +1784,7 @@ impl TaskManagerApp {
                     .flex_1()
                     .min_w_0()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("コマンド"),
             )
             .child(
@@ -1775,9 +1849,9 @@ impl TaskManagerApp {
             .cursor_pointer()
             .text_xs()
             .text_color(rgb(if active {
-                palette().blue
+                on_fill_text_color(palette().blue, palette().mantle)
             } else {
-                palette().muted
+                on_fill_text_color(palette().muted, palette().mantle)
             }))
             .hover(|style| style.text_color(rgb(palette().text)))
             .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -1906,7 +1980,7 @@ impl TaskManagerApp {
                                 .text_color(rgb(if selected {
                                     palette().text
                                 } else {
-                                    palette().subtext
+                                    on_fill_text_color(palette().subtext, palette().surface)
                                 }))
                                 .truncate()
                                 .child(display_name),
@@ -1917,7 +1991,7 @@ impl TaskManagerApp {
                         .flex_1()
                         .min_w_0()
                         .text_xs()
-                        .text_color(rgb(palette().dim))
+                        .text_color(rgb(on_fill_text_color(palette().dim, palette().surface)))
                         .truncate()
                         .child(command),
                 )
@@ -1926,7 +2000,10 @@ impl TaskManagerApp {
                         .w(px(COL_CPU))
                         .flex_shrink_0()
                         .text_sm()
-                        .text_color(rgb(usage_color(cpu.min(100.0))))
+                        .text_color(rgb(on_fill_text_color(
+                            usage_color(cpu.min(100.0)),
+                            palette().surface,
+                        )))
                         .child(format::format_cpu_percent(cpu)),
                 )
                 .child(
@@ -1934,7 +2011,10 @@ impl TaskManagerApp {
                         .w(px(COL_MEMORY))
                         .flex_shrink_0()
                         .text_xs()
-                        .text_color(rgb(palette().subtext))
+                        .text_color(rgb(on_fill_text_color(
+                            palette().subtext,
+                            palette().surface,
+                        )))
                         .child(format::format_bytes(memory)),
                 )
                 .child(
@@ -1942,7 +2022,7 @@ impl TaskManagerApp {
                         .w(px(COL_PID))
                         .flex_shrink_0()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
                         .child(pid.to_string()),
                 )
                 .child(
@@ -1950,7 +2030,10 @@ impl TaskManagerApp {
                         .w(px(COL_USER))
                         .flex_shrink_0()
                         .text_xs()
-                        .text_color(rgb(palette().subtext))
+                        .text_color(rgb(on_fill_text_color(
+                            palette().subtext,
+                            palette().surface,
+                        )))
                         .truncate()
                         .child(user),
                 )
@@ -1971,7 +2054,7 @@ impl TaskManagerApp {
                         .w(px(COL_THREADS))
                         .flex_shrink_0()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
                         .child(threads.to_string()),
                 )
                 .into_any_element(),
@@ -1991,7 +2074,7 @@ impl TaskManagerApp {
             None => v_flex().gap_2().child(
                 div()
                     .text_sm()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("行をクリックすると詳細を表示します"),
             ),
         };
@@ -2013,7 +2096,7 @@ impl TaskManagerApp {
             content = content.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("cgroup 情報なし"),
             );
         } else {
@@ -2042,7 +2125,7 @@ impl TaskManagerApp {
             content = content.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("センサーなし"),
             );
         } else {
@@ -2138,7 +2221,7 @@ impl TaskManagerApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child(format!("PID {}", process.key.pid)),
                     ),
             )
@@ -2161,7 +2244,7 @@ impl TaskManagerApp {
                 div()
                     .id("details-cpu-history-value")
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child(format!(
                         "最新 {} / {} サンプル",
                         process_sparkline_value_text(&cpu_values),
@@ -2205,7 +2288,7 @@ impl TaskManagerApp {
                 .then(|| {
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().yellow))
+                        .text_color(rgb(on_fill_text_color(palette().yellow, palette().mantle)))
                         .child(READONLY_DETAIL_TEXT)
                 }),
             )
@@ -2290,7 +2373,7 @@ impl TaskManagerApp {
                     .gap_2()
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child(source_label)
                     .child(div().text_color(rgb(status_message_color())).child("|"))
                     .child(last_update)
@@ -2300,7 +2383,7 @@ impl TaskManagerApp {
                     .child(power_summary)
                     .children(show_stale.then(|| {
                         div()
-                            .text_color(rgb(palette().yellow))
+                            .text_color(rgb(on_fill_text_color(palette().yellow, palette().mantle)))
                             .child("stale: 表示中のデータは古いです")
                     })),
             )
@@ -2310,7 +2393,7 @@ impl TaskManagerApp {
                     .min_w_0()
                     .text_xs()
                     .text_color(rgb(if is_error {
-                        palette().red
+                        on_fill_text_color(palette().red, palette().mantle)
                     } else {
                         status_message_color()
                     }))
@@ -2771,7 +2854,7 @@ fn unavailable_node(section: Section, id: &'static str) -> Stateful<Div> {
         .role(Role::Label)
         .aria_label(text)
         .text_xs()
-        .text_color(rgb(palette().muted))
+        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
         .child(text)
 }
 
@@ -3048,7 +3131,12 @@ fn overlay_text(message: String, color: u32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(div().text_sm().text_color(rgb(color)).child(message))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(on_fill_text_color(color, palette().base)))
+                .child(message),
+        )
 }
 
 // In-memory copy of the `#token=` fragment value (wasm only).
@@ -3186,6 +3274,92 @@ fn agent_config_from_url() -> Option<AgentConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composing_keys_are_left_to_the_browser_ime() {
+        // While a conversion is in flight the shell must not resolve
+        // Enter/Esc/arrows: the browser IME commits with Enter, cancels
+        // with Esc and moves the candidate selection with the arrows.
+        for key in [
+            "escape",
+            "enter",
+            "backspace",
+            "up",
+            "down",
+            "pageup",
+            "pagedown",
+            "home",
+            "end",
+            "a",
+        ] {
+            assert_eq!(
+                web_key_action(key, true),
+                None,
+                "{key} must reach the IME while composing"
+            );
+        }
+        // Outside a composition the same keys resolve exactly as before.
+        assert_eq!(web_key_action("escape", false), Some(WebKeyAction::Escape));
+        assert_eq!(web_key_action("enter", false), Some(WebKeyAction::Enter));
+        assert_eq!(
+            web_key_action("up", false),
+            Some(WebKeyAction::SelectRelative(-1))
+        );
+        assert_eq!(
+            web_key_action("down", false),
+            Some(WebKeyAction::SelectRelative(1))
+        );
+        assert_eq!(
+            web_key_action("pageup", false),
+            Some(WebKeyAction::SelectRelative(-10))
+        );
+        assert_eq!(
+            web_key_action("pagedown", false),
+            Some(WebKeyAction::SelectRelative(10))
+        );
+        assert_eq!(
+            web_key_action("home", false),
+            Some(WebKeyAction::SelectRelative(-1_000_000))
+        );
+        assert_eq!(
+            web_key_action("end", false),
+            Some(WebKeyAction::SelectRelative(1_000_000))
+        );
+        assert_eq!(web_key_action("backspace", false), None);
+        assert_eq!(web_key_action("a", false), None);
+    }
+
+    #[test]
+    fn only_selection_commands_scroll_the_selected_row_into_view() {
+        use std::time::Duration;
+
+        use tm_viewmodel::FilterPresetId;
+
+        for command in [
+            Command::Select(None),
+            Command::SelectRelative(-1),
+            Command::ApplyFilterPreset(FilterPresetId::All),
+            Command::SetFilterText("firefox".to_string()),
+            Command::ClearFilter,
+        ] {
+            assert!(
+                TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must scroll to the selection"
+            );
+        }
+        for command in [
+            Command::Tick,
+            Command::SetPaused(true),
+            Command::ToggleDetails,
+            Command::SetInterval(Duration::from_millis(1_000)),
+            Command::SetWindowVisibility(tm_core::WindowVisibility::Hidden),
+        ] {
+            assert!(
+                !TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must not steal the scroll position"
+            );
+        }
+    }
 
     #[test]
     fn failed_refresh_marks_the_existing_snapshot_stale() {

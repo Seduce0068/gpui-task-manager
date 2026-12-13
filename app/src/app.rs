@@ -143,6 +143,13 @@ struct DiskRow {
 pub struct TaskManagerApp {
     dashboard: Dashboard,
     probe: SharedProbe,
+    /// Lock-free share of the native probe's window-visibility cell.
+    ///
+    /// Captured from the concrete `NativeProbe` before it is boxed behind
+    /// `dyn SystemProbe`, so `apply_window_visibility` is one atomic store
+    /// and never takes `probe`'s mutex on the UI thread. `None` for the
+    /// demo / failed backends, which have no native cell to update.
+    window_visibility_handle: Option<tm_platform::WindowVisibilityHandle>,
     sampling_in_flight: bool,
     filter_editing: bool,
     /// 絞り込み欄の編集状態（IME の未確定文字列を含む）。
@@ -192,12 +199,16 @@ impl TaskManagerApp {
             // Read-only and non-demo: no data, no process control, no DEMO badge.
             BackendInit::Failed(_) => PlatformInfo::native_read_only("収集不可"),
         };
+        let mut window_visibility_handle: Option<tm_platform::WindowVisibilityHandle> = None;
         let probe: Option<Box<dyn SystemProbe>> = match backend {
             BackendInit::Demo => Some(Box::new(DemoProbe::new())),
             BackendInit::Native(mut probe) => {
                 // Set before boxing: `init_native_visibility` is a concrete
                 // probe decision here, not a trait-object call.
                 init_native_visibility(&mut probe);
+                // Share the visibility cell before boxing so later updates
+                // need no lock on the boxed trait object.
+                window_visibility_handle = Some(probe.window_visibility_handle());
                 Some(Box::new(probe))
             }
             BackendInit::Failed(_) => None,
@@ -240,6 +251,7 @@ impl TaskManagerApp {
         Self {
             dashboard,
             probe: Arc::new(Mutex::new(probe)),
+            window_visibility_handle,
             sampling_in_flight: false,
             filter_editing: false,
             filter_input: FilterInput::new(),
@@ -266,27 +278,24 @@ impl TaskManagerApp {
     }
 
     /// Applies one window-visibility value to every consumer in a fixed order:
-    /// the probe (under the shared lock) first, then the dashboard, then a
+    /// the probe's shared atomic cell first, then the dashboard, then a
     /// repaint. Used for both the initial GPUI value and every observer event.
     ///
     /// `Command::SetWindowVisibility` is effect-free, so the returned effect
     /// list is intentionally discarded here; the startup loop in `new` still
     /// checks effects explicitly so a future effect is never silently lost
-    /// (R2-C01). The lock guard is scoped to the in-memory setter only — no
-    /// `/proc` read or UI work happens while the probe is locked.
+    /// (R2-C01). The probe update is a lock-free atomic store through the
+    /// captured [`tm_platform::WindowVisibilityHandle`]: the UI thread never
+    /// takes the probe mutex, so a visibility event cannot wait behind a
+    /// background sample. The demo / failed backends have no handle and only
+    /// the dashboard is updated.
     pub fn apply_window_visibility(
         &mut self,
         visibility: tm_core::WindowVisibility,
         cx: &mut Context<Self>,
     ) {
-        {
-            let mut guard = self
-                .probe
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(probe) = guard.as_mut() {
-                probe.set_window_visibility(visibility);
-            }
+        if let Some(handle) = &self.window_visibility_handle {
+            handle.set_window_visibility(visibility);
         }
         let _ = self
             .dashboard
@@ -441,6 +450,26 @@ impl TaskManagerApp {
         }
     }
 
+    /// Whether applying `command` may scroll the selected row into view.
+    ///
+    /// Only commands that move the selection or replace the visible row set
+    /// qualify. In particular `Command::Tick` (and every other presentation
+    /// command) must never steal the scroll position: the 2s sampling tick
+    /// would otherwise yank the list back to the selected row while the user
+    /// is reading elsewhere. Selection loss after an ingest is handled
+    /// separately in `request_sample`, which scrolls only when the selected
+    /// key actually changed.
+    fn should_scroll_to_selected(command: &Command) -> bool {
+        matches!(
+            command,
+            Command::Select(_)
+                | Command::SelectRelative(_)
+                | Command::ApplyFilterPreset(_)
+                | Command::SetFilterText(_)
+                | Command::ClearFilter
+        )
+    }
+
     fn handle_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // Only presentation preferences are persisted; sampling ticks and
         // process actions must not touch the disk.
@@ -454,11 +483,14 @@ impl TaskManagerApp {
                 | Command::ToggleTreeView
                 | Command::SetTreeView(_)
         );
+        let scroll_to_selection = Self::should_scroll_to_selected(&command);
         let effects = self.dashboard.apply(command);
         self.execute_effects(effects, cx);
-        if let Some(position) = self.dashboard.selected_visible_index() {
-            self.scroll_handle
-                .scroll_to_item(position, ScrollStrategy::Nearest);
+        if scroll_to_selection {
+            if let Some(position) = self.dashboard.selected_visible_index() {
+                self.scroll_handle
+                    .scroll_to_item(position, ScrollStrategy::Nearest);
+            }
         }
         if persist {
             self.save_settings();
@@ -606,7 +638,9 @@ impl TaskManagerApp {
         // Help overlay keeps its original priority over filter editing: a bare
         // Esc/F1 always closes it. Modified keys are ignored here as well, so
         // the overlay cannot be dismissed by an IME/shortcut gesture.
-        if self.show_help {
+        // While an IME composition is active, Esc/F1 belong to the input
+        // method (candidate cancel / commit), not to the help overlay.
+        if self.show_help && !self.filter_input.is_composing() {
             let unmodified = !modifiers.control
                 && !modifiers.platform
                 && !modifiers.alt
@@ -623,7 +657,12 @@ impl TaskManagerApp {
         // suppresses navigation and shell shortcuts while the filter is being
         // edited (IME candidate selection included), which is the native half
         // of the cross-shell keyboard contract.
-        let Some(action) = key_action(&key, modifiers, self.filter_editing) else {
+        let Some(action) = key_action(
+            &key,
+            modifiers,
+            self.filter_editing,
+            self.filter_input.is_composing(),
+        ) else {
             // 文字入力・貼り付け・IME 変換は EntityInputHandler が受ける。
             // ここで文字を足すと二重挿入になるので何もしない
             // （stop_propagation するとプラットフォーム側の挿入も止まる）。
@@ -810,7 +849,7 @@ impl TaskManagerApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child(format!("{} · {}", summary.hostname, summary.kernel)),
                     )
                     .when(self.demo_mode, |this| {
@@ -901,13 +940,19 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(usage_color(summary.cpu_total)))
+                                .text_color(rgb(on_fill_text_color(
+                                    usage_color(summary.cpu_total),
+                                    palette().mantle,
+                                )))
                                 .child(format::format_percent(summary.cpu_total)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child(format!("{} コア{}", summary.cores.len(), frequency)),
                         ),
                 )
@@ -930,7 +975,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child(format!(
                             "Load {}",
                             format::format_load_average(summary.load)
@@ -954,12 +999,24 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(usage_color(summary.mem_percent)))
+                                .text_color(rgb(on_fill_text_color(
+                                    usage_color(summary.mem_percent),
+                                    palette().mantle,
+                                )))
                                 .child(format::format_percent(summary.mem_percent)),
                         )
-                        .child(div().text_xs().text_color(rgb(palette().muted)).child(
-                            format::format_used_of_total(summary.mem_used, summary.mem_total),
-                        )),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
+                                .child(format::format_used_of_total(
+                                    summary.mem_used,
+                                    summary.mem_total,
+                                )),
+                        ),
                 )
                 .child(metric_bar(
                     summary.mem_percent,
@@ -969,7 +1026,7 @@ impl TaskManagerApp {
                     h_flex()
                         .justify_between()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child("スワップ")
                         .child(format::format_used_of_total(
                             summary.swap_used,
@@ -986,7 +1043,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child(format!(
                             "空き {}",
                             format::format_bytes(
@@ -1012,13 +1069,19 @@ impl TaskManagerApp {
                             div()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(palette().teal))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().teal,
+                                    palette().mantle,
+                                )))
                                 .child(format::format_rate(summary.rx_rate)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child("受信"),
                         ),
                 )
@@ -1035,13 +1098,19 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(palette().peach))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().peach,
+                                    palette().mantle,
+                                )))
                                 .child(format::format_rate(summary.tx_rate)),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
                                 .child("送信"),
                         ),
                 )
@@ -1066,7 +1135,7 @@ impl TaskManagerApp {
                         h_flex()
                             .justify_between()
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child(disk.mount.clone())
                             .child(format!("{:.0}%", disk.percent)),
                     )
@@ -1155,7 +1224,7 @@ impl TaskManagerApp {
             if composing_active {
                 field_children.push(
                     div()
-                        .text_color(rgb(palette().blue))
+                        .text_color(rgb(on_fill_text_color(palette().blue, palette().base)))
                         .underline()
                         .child(composing),
                 );
@@ -1194,7 +1263,7 @@ impl TaskManagerApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
                     .child("検索"),
             )
             .child(
@@ -1205,7 +1274,7 @@ impl TaskManagerApp {
                     .min_w_0()
                     .text_sm()
                     .text_color(rgb(if field_is_empty {
-                        palette().dim
+                        on_fill_text_color(palette().dim, palette().base)
                     } else {
                         palette().text
                     }))
@@ -1216,7 +1285,7 @@ impl TaskManagerApp {
                 this.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(palette().blue))
+                        .text_color(rgb(on_fill_text_color(palette().blue, palette().base)))
                         .child(if composing_active { "変換中" } else { "▌" }),
                 )
                 .child(
@@ -1287,7 +1356,7 @@ impl TaskManagerApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child(format!(
                         "並び: {} {}",
                         sort.key.label(),
@@ -1317,7 +1386,7 @@ impl TaskManagerApp {
                         // browser shell's filled buttons do.
                         filled_button_text_color(palette().blue, palette().surface)
                     } else {
-                        palette().muted
+                        on_fill_text_color(palette().muted, palette().mantle)
                     }))
                     .hover(|style| {
                         style
@@ -1337,7 +1406,7 @@ impl TaskManagerApp {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child(format!(
                         "表示 {} / 全 {} 件",
                         summary.visible_count, summary.process_count
@@ -1372,9 +1441,9 @@ impl TaskManagerApp {
                 .cursor_pointer()
                 .text_xs()
                 .text_color(rgb(if active {
-                    palette().blue
+                    on_fill_text_color(palette().blue, palette().mantle)
                 } else {
-                    palette().muted
+                    on_fill_text_color(palette().muted, palette().mantle)
                 }))
                 .hover(|style| style.text_color(rgb(palette().text)))
                 .on_click(cx.listener(move |this, _event, window, cx| {
@@ -1557,7 +1626,7 @@ impl TaskManagerApp {
                                 .text_color(rgb(if selected {
                                     palette().text
                                 } else {
-                                    palette().subtext
+                                    on_fill_text_color(palette().subtext, palette().surface)
                                 }))
                                 .max_w(px(200.0))
                                 .truncate()
@@ -1566,7 +1635,10 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().dim))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().dim,
+                                    palette().surface,
+                                )))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1579,28 +1651,34 @@ impl TaskManagerApp {
                         .text_sm()
                         // `f32::min(NaN, 100.0)` returns 100.0 (red) while the
                         // label shows 0.0%; usage_color already handles NaN.
-                        .text_color(rgb(usage_color(cpu)))
+                        .text_color(rgb(on_fill_text_color(usage_color(cpu), palette().surface)))
                         .child(format::format_cpu_percent(cpu)),
                 )
                 .child(
                     div()
                         .w(px(COL_MEMORY))
                         .text_sm()
-                        .text_color(rgb(palette().subtext))
+                        .text_color(rgb(on_fill_text_color(
+                            palette().subtext,
+                            palette().surface,
+                        )))
                         .child(format::format_bytes(memory)),
                 )
                 .child(
                     div()
                         .w(px(COL_PID))
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
                         .child(pid.to_string()),
                 )
                 .child(
                     div()
                         .w(px(COL_USER))
                         .text_xs()
-                        .text_color(rgb(palette().subtext))
+                        .text_color(rgb(on_fill_text_color(
+                            palette().subtext,
+                            palette().surface,
+                        )))
                         .truncate()
                         .child(user),
                 )
@@ -1613,7 +1691,7 @@ impl TaskManagerApp {
                     div()
                         .w(px(COL_THREADS))
                         .text_xs()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
                         .child(
                             threads
                                 .map(|threads| threads.to_string())
@@ -1659,7 +1737,10 @@ impl TaskManagerApp {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().muted))
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().muted,
+                                        palette().mantle,
+                                    )))
                                     .child(format!("PID {}", process.key.pid)),
                             ),
                     )
@@ -1689,7 +1770,7 @@ impl TaskManagerApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(palette().muted))
+                            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child("コマンド"),
                     )
                     .child(
@@ -1784,7 +1865,10 @@ impl TaskManagerApp {
                             this.child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().yellow))
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().yellow,
+                                        palette().mantle,
+                                    )))
                                     .child("この OS では一時停止 / 再開は利用できません"),
                             )
                         },
@@ -1793,7 +1877,10 @@ impl TaskManagerApp {
                         this.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().yellow))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().yellow,
+                                    palette().mantle,
+                                )))
                                 .child("この環境は読み取り専用です（デモ / ブラウザ）"),
                         )
                     })
@@ -1801,7 +1888,10 @@ impl TaskManagerApp {
                         this.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().yellow))
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().yellow,
+                                    palette().mantle,
+                                )))
                                 .child("PID 1 と自分自身は保護されています"),
                         )
                     });
@@ -1810,7 +1900,7 @@ impl TaskManagerApp {
                 content = content.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(palette().muted))
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                         .child("行を選択すると詳細を表示します"),
                 );
             }
@@ -1823,7 +1913,7 @@ impl TaskManagerApp {
             content = content.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("cgroup 情報なし"),
             );
         } else {
@@ -1846,7 +1936,7 @@ impl TaskManagerApp {
             content = content.child(
                 div()
                     .text_xs()
-                    .text_color(rgb(palette().muted))
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                     .child("センサーなし"),
             );
         } else {
@@ -1920,28 +2010,40 @@ impl TaskManagerApp {
             .items_center()
             .gap_2()
             .text_xs()
-            .text_color(rgb(palette().muted))
+            .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
             .child(platform)
-            .child(div().text_color(rgb(palette().dim)).child("|"))
+            .child(
+                div()
+                    .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
+                    .child("|"),
+            )
             .child(if summary.paused {
                 "一時停止中".to_string()
             } else {
                 format!("更新間隔 {} ms", summary.interval_ms)
             })
-            .child(div().text_color(rgb(palette().dim)).child("|"))
+            .child(
+                div()
+                    .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
+                    .child("|"),
+            )
             .child(match summary.sampled_at {
                 Some(sampled_at) => format!("最終更新 {}", format_clock(sampled_at.as_secs())),
                 None => "最終更新 —".to_string(),
             })
-            .child(div().text_color(rgb(palette().dim)).child("|"))
+            .child(
+                div()
+                    .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
+                    .child("|"),
+            )
             .child(power_summary_text(self.dashboard.snapshot()));
         let right = match status {
             Some(status) => div()
                 .text_xs()
                 .text_color(rgb(if status.is_error {
-                    palette().red
+                    on_fill_text_color(palette().red, palette().mantle)
                 } else {
-                    palette().green
+                    on_fill_text_color(palette().green, palette().mantle)
                 }))
                 .truncate()
                 // Status text may carry probe/control errors with local paths
@@ -1950,12 +2052,12 @@ impl TaskManagerApp {
                 .into_any_element(),
             None if self.filter_editing => div()
                 .text_xs()
-                .text_color(rgb(palette().blue))
+                .text_color(rgb(on_fill_text_color(palette().blue, palette().mantle)))
                 .child("日本語 IME 入力可（変換中は青+下線）· Enter で終了 · Esc で解除")
                 .into_any_element(),
             None => div()
                 .text_xs()
-                .text_color(rgb(palette().dim))
+                .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
                 .child("↑↓ 選択 · Space 一時停止 · Ctrl+F 検索 · Ctrl+K 終了 · F1 ヘルプ")
                 .into_any_element(),
         };
@@ -2044,7 +2146,7 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                                 .child("コマンド（対象確認用）"),
                         )
                         .child(
@@ -2058,7 +2160,7 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(palette().muted))
+                                .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                                 .child(
                                     format!(
                                         "{} Enter でキャンセル、Ctrl+Enter または「実行」ボタンで確定します。",
@@ -2070,7 +2172,7 @@ impl TaskManagerApp {
                             this.child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(palette().yellow))
+                                    .text_color(rgb(on_fill_text_color(palette().yellow, palette().mantle)))
                                     .child("この OS では「終了」も強制終了 (taskkill /F) として実行されます。"),
                             )
                         })
@@ -2377,7 +2479,12 @@ fn overlay_text(message: impl Into<String>, color: u32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(div().text_sm().text_color(rgb(color)).child(message.into()))
+        .child(
+            div()
+                .text_sm()
+                .text_color(rgb(on_fill_text_color(color, palette().base)))
+                .child(message.into()),
+        )
 }
 
 fn status_color(status: ProcessStatus) -> u32 {
@@ -2449,7 +2556,21 @@ enum KeyAction {
 /// only the three text-editing keys are resolved: arrows, Page keys, Home/End
 /// and shell shortcuts must reach the input method / browser instead, matching
 /// the Web shell's rule that navigation never steals text input.
-fn key_action(key: &str, modifiers: Modifiers, editing_text: bool) -> Option<KeyAction> {
+///
+/// `composing` mirrors `FilterInput::is_composing`: while a conversion is in
+/// flight *no* key resolves here — Enter commits the candidate, Esc cancels
+/// it, Backspace edits the marked range and arrows move within it, all inside
+/// the input method. Resolving any of them in the shell (and stopping
+/// propagation) would commit or discard the composition behind the IME's back.
+fn key_action(
+    key: &str,
+    modifiers: Modifiers,
+    editing_text: bool,
+    composing: bool,
+) -> Option<KeyAction> {
+    if composing {
+        return None;
+    }
     if editing_text {
         // Let the platform handle word deletion and other modified editing keys.
         if modifiers.control || modifiers.platform || modifiers.alt || modifiers.function {
@@ -2564,18 +2685,24 @@ mod tests {
 
     #[test]
     fn ctrl_and_cmd_start_filter_editing() {
-        assert_eq!(key_action("f", ctrl(), false), Some(KeyAction::BeginFilter));
-        assert_eq!(key_action("f", cmd(), false), Some(KeyAction::BeginFilter));
+        assert_eq!(
+            key_action("f", ctrl(), false, false),
+            Some(KeyAction::BeginFilter)
+        );
+        assert_eq!(
+            key_action("f", cmd(), false, false),
+            Some(KeyAction::BeginFilter)
+        );
     }
 
     #[test]
     fn ctrl_and_cmd_request_termination() {
         assert_eq!(
-            key_action("k", ctrl(), false),
+            key_action("k", ctrl(), false, false),
             Some(KeyAction::RequestTerminate)
         );
         assert_eq!(
-            key_action("k", cmd(), false),
+            key_action("k", cmd(), false, false),
             Some(KeyAction::RequestTerminate)
         );
     }
@@ -2596,7 +2723,11 @@ mod tests {
             ("escape", KeyAction::ClearFilter),
         ];
         for (key, action) in expected {
-            assert_eq!(key_action(key, plain(), false), Some(action), "{key}");
+            assert_eq!(
+                key_action(key, plain(), false, false),
+                Some(action),
+                "{key}"
+            );
         }
     }
 
@@ -2607,7 +2738,7 @@ mod tests {
             "up", "down", "pageup", "pagedown", "home", "end", "space", "f1", "f2", "f5",
         ] {
             assert_eq!(
-                key_action(key, plain(), true),
+                key_action(key, plain(), true, false),
                 None,
                 "{key} must not navigate during text input"
             );
@@ -2619,7 +2750,7 @@ mod tests {
         for modifiers in [ctrl(), cmd()] {
             for key in ["f", "k", "up", "f2", "f5"] {
                 assert_eq!(
-                    key_action(key, modifiers, true),
+                    key_action(key, modifiers, true, false),
                     None,
                     "shortcut must not fire during text input: {key}"
                 );
@@ -2630,26 +2761,116 @@ mod tests {
     #[test]
     fn editing_keys_still_work_while_filter_text_is_being_edited() {
         assert_eq!(
-            key_action("escape", plain(), true),
+            key_action("escape", plain(), true, false),
             Some(KeyAction::CancelFilter)
         );
         assert_eq!(
-            key_action("enter", plain(), true),
+            key_action("enter", plain(), true, false),
             Some(KeyAction::CommitFilter)
         );
         assert_eq!(
-            key_action("backspace", plain(), true),
+            key_action("backspace", plain(), true, false),
             Some(KeyAction::BackspaceFilter)
         );
         // Text keystrokes stay with the platform IME / browser input mirror.
-        assert_eq!(key_action("a", plain(), true), None);
-        assert_eq!(key_action("あ", plain(), true), None);
+        assert_eq!(key_action("a", plain(), true, false), None);
+        assert_eq!(key_action("あ", plain(), true, false), None);
     }
 
     #[test]
     fn modified_editing_keys_are_left_to_the_platform() {
         for modifiers in [ctrl(), cmd()] {
-            assert_eq!(key_action("backspace", modifiers, true), None);
+            assert_eq!(key_action("backspace", modifiers, true, false), None);
+        }
+    }
+
+    #[test]
+    fn composing_keys_are_left_to_the_input_method() {
+        // During an uncommitted conversion every editing/navigation key must
+        // resolve to nothing so the platform IME receives it: Enter commits
+        // the candidate, Esc cancels it, Backspace edits the marked range
+        // and arrows move the candidate selection.
+        for key in [
+            "escape",
+            "enter",
+            "backspace",
+            "up",
+            "down",
+            "pageup",
+            "pagedown",
+            "home",
+            "end",
+            "space",
+            "f1",
+            "f2",
+            "f5",
+            "f",
+            "k",
+            "a",
+        ] {
+            for editing in [true, false] {
+                assert_eq!(
+                    key_action(key, plain(), editing, true),
+                    None,
+                    "{key} must reach the IME while composing (editing={editing})"
+                );
+            }
+        }
+        for modifiers in [ctrl(), cmd()] {
+            for key in ["escape", "enter", "backspace", "f", "k"] {
+                assert_eq!(key_action(key, modifiers, true, true), None, "{key}");
+            }
+        }
+        // Once the composition commits, the ordinary editing keys resolve
+        // again: the guard is scoped to the marked range, not to edit mode.
+        assert_eq!(
+            key_action("enter", plain(), true, false),
+            Some(KeyAction::CommitFilter)
+        );
+        assert_eq!(
+            key_action("escape", plain(), true, false),
+            Some(KeyAction::CancelFilter)
+        );
+        assert_eq!(
+            key_action("backspace", plain(), true, false),
+            Some(KeyAction::BackspaceFilter)
+        );
+    }
+
+    #[test]
+    fn only_selection_commands_scroll_the_selected_row_into_view() {
+        use tm_viewmodel::FilterPresetId;
+
+        for command in [
+            Command::Select(None),
+            Command::SelectRelative(-1),
+            Command::SelectRelative(1),
+            Command::ApplyFilterPreset(FilterPresetId::All),
+            Command::SetFilterText("firefox".to_string()),
+            Command::ClearFilter,
+        ] {
+            assert!(
+                super::TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must scroll to the selection"
+            );
+        }
+        // The sampling tick (and every presentation-only command) must never
+        // steal the scroll position from a user who scrolled away to read.
+        for command in [
+            Command::Tick,
+            Command::SetPaused(true),
+            Command::ToggleDetails,
+            Command::SetDetailsVisible(false),
+            Command::ToggleTreeView,
+            Command::SetTreeView(true),
+            Command::SetInterval(Duration::from_millis(1_000)),
+            Command::SetWindowVisibility(WindowVisibility::Hidden),
+            Command::CancelKill,
+        ] {
+            assert!(
+                !super::TaskManagerApp::should_scroll_to_selected(&command),
+                "{command:?} must not steal the scroll position"
+            );
         }
     }
 
@@ -2670,7 +2891,7 @@ mod tests {
             },
         ] {
             for key in ["f", "k", "up", "f2"] {
-                assert_eq!(key_action(key, modifiers, false), None, "{key}");
+                assert_eq!(key_action(key, modifiers, false, false), None, "{key}");
             }
         }
     }
@@ -2860,6 +3081,10 @@ mod tests {
             .next()
             .expect("new() slice must end");
         assert!(new_fn.contains("init_native_visibility(&mut probe);"));
+        assert!(
+            new_fn.contains("probe.window_visibility_handle()"),
+            "new() must capture the lock-free visibility handle before boxing"
+        );
         assert!(new_fn.contains("Command::SetWindowVisibility(startup_window_visibility())"));
     }
 
@@ -2876,7 +3101,7 @@ mod tests {
             .split("fn debug_save_settings_once")
             .next()
             .expect("helper slice must end");
-        let probe_needle = concat!("probe.", "set_window_visibility(visibility)");
+        let probe_needle = concat!("handle.", "set_window_visibility(visibility)");
         let command_needle = concat!("Command::Set", "WindowVisibility(visibility)");
         let probe = helper.find(probe_needle).expect("probe setter");
         let command = helper.find(command_needle).expect("dashboard command");
@@ -2884,6 +3109,12 @@ mod tests {
         assert!(
             probe < command && command < notify,
             "probe -> dashboard -> notify: {helper}"
+        );
+        // The UI thread must never take the probe mutex for a visibility
+        // change: the update is a single atomic store through the handle.
+        assert!(
+            !helper.contains(".lock()"),
+            "apply_window_visibility must stay lock-free: {helper}"
         );
 
         // The command is effect-free, so the same value reaches the dashboard
