@@ -86,12 +86,11 @@ fn main() {
     }
     // A failed native probe is a classified error for every shell entry point:
     // demo data is only ever an explicit, validated `--demo` opt-in (R3-S02/S03).
-    // `NativeProbe::new` only refreshes its own process table, and the GUI's
-    // viewmodel creates its own probe when the window opens, so the probe
-    // created for this preflight is intentionally discarded.
-    let demo = match tm_core::demo::choose_backend(flags.demo, || {
-        tm_platform::NativeProbe::new().map(|_| ())
-    }) {
+    // Use the lightweight `preflight` check here instead of `NativeProbe::new`
+    // so startup does not run a full process/disk/network/sensor scan only to
+    // discard it before `TaskManagerApp::new` creates the live probe.
+    let demo = match tm_core::demo::choose_backend(flags.demo, tm_platform::NativeProbe::preflight)
+    {
         Ok(tm_core::demo::BackendChoice::Demo) => true,
         Ok(tm_core::demo::BackendChoice::Native(())) => false,
         Err(error) => {
@@ -1037,5 +1036,25 @@ mod tests {
         // The callback receives its value as an argument; re-reading the
         // mutably-borrowed window would race with the refresh path.
         assert!(!callback.contains(concat!("window.", "visibility()")));
+    }
+
+    #[::core::prelude::v1::test]
+    fn gui_startup_preflight_avoids_discarded_full_native_probe_init() {
+        let source = include_str!("main.rs");
+        let main_body = source
+            .split("fn main() {")
+            .nth(1)
+            .expect("main must exist")
+            .split("/// Parsed GUI flags")
+            .next()
+            .expect("main slice must end");
+        assert!(
+            main_body.contains("NativeProbe::preflight"),
+            "GUI preflight must use lightweight NativeProbe::preflight"
+        );
+        assert!(
+            !main_body.contains(concat!("NativeProbe::", "new")),
+            "GUI startup must not construct and discard a full NativeProbe before TaskManagerApp::new"
+        );
     }
 }

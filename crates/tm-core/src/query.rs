@@ -240,40 +240,55 @@ pub fn filter_and_sort(
         .map(|(index, _)| index)
         .collect();
 
-    // Text columns fold once per process instead of once per comparison:
-    // sorting performs O(n log n) comparisons, so folding inside the
-    // comparator re-normalised the same names/users at every step.
-    let folded_keys: Option<Vec<Cow<'_, str>>> = match sort.key {
-        SortKey::Name => Some(
-            processes
-                .iter()
-                .map(|process| nfc_fold_cow(&process.name))
-                .collect(),
-        ),
-        SortKey::User => Some(
-            processes
-                .iter()
-                .map(|process| nfc_fold_cow(process.user.as_deref().unwrap_or("")))
-                .collect(),
-        ),
-        _ => None,
-    };
+    if indices.len() <= 1 {
+        return indices;
+    }
 
-    indices.sort_by(|&left, &right| {
-        let ordering = match (&folded_keys, sort.key) {
-            (Some(keys), SortKey::Name | SortKey::User) => {
-                let left_key: &str = &keys[left];
-                let right_key: &str = &keys[right];
-                left_key.cmp(right_key)
+    match sort.key {
+        SortKey::Name | SortKey::User => {
+            // Text columns fold once per surviving process instead of once per
+            // comparison (O(k log k)) or across filtered-out rows (O(n)).
+            let mut keyed: Vec<(usize, Cow<'_, str>)> = indices
+                .iter()
+                .map(|&index| {
+                    let text = match sort.key {
+                        SortKey::Name => processes[index].name.as_str(),
+                        SortKey::User => processes[index].user.as_deref().unwrap_or(""),
+                        _ => unreachable!(),
+                    };
+                    (index, nfc_fold_cow(text))
+                })
+                .collect();
+
+            keyed.sort_by(|&(left_idx, ref left_key), &(right_idx, ref right_key)| {
+                let ordering = left_key.as_ref().cmp(right_key.as_ref());
+                let ordering = match sort.direction {
+                    SortDirection::Ascending => ordering,
+                    SortDirection::Descending => ordering.reverse(),
+                };
+                ordering.then_with(|| {
+                    processes[left_idx]
+                        .key
+                        .pid
+                        .cmp(&processes[right_idx].key.pid)
+                })
+            });
+
+            for (slot, (index, _)) in indices.iter_mut().zip(keyed) {
+                *slot = index;
             }
-            _ => compare(&processes[left], &processes[right], sort.key),
-        };
-        let ordering = match sort.direction {
-            SortDirection::Ascending => ordering,
-            SortDirection::Descending => ordering.reverse(),
-        };
-        ordering.then_with(|| processes[left].key.pid.cmp(&processes[right].key.pid))
-    });
+        }
+        _ => {
+            indices.sort_by(|&left, &right| {
+                let ordering = compare(&processes[left], &processes[right], sort.key);
+                let ordering = match sort.direction {
+                    SortDirection::Ascending => ordering,
+                    SortDirection::Descending => ordering.reverse(),
+                };
+                ordering.then_with(|| processes[left].key.pid.cmp(&processes[right].key.pid))
+            });
+        }
+    }
     indices
 }
 
@@ -2442,5 +2457,114 @@ mod tests {
         assert_eq!(rows[0].index, 0);
         assert_eq!(rows[0].depth, 0);
         assert!(rows[0].has_children);
+    }
+
+    #[test]
+    fn filtered_text_sort_matches_reference_order_stability_and_tiebreaks() {
+        let mut p0 = process(50, "Excluded-Z", 1.0, 100);
+        p0.user = Some("zoe".into());
+        let mut p1 = process(30, "Beta", 20.0, 100);
+        p1.user = Some("Bob".into());
+        let mut p2 = process(10, "alpha", 20.0, 100);
+        p2.user = None;
+        let mut p3 = process(20, "ALPHA", 20.0, 100);
+        p3.user = Some("alice".into());
+        let mut p4 = process(20, "alpha", 25.0, 100);
+        p4.user = Some("ALICE".into());
+        let mut p5 = process(40, "café", 30.0, 100);
+        p5.user = Some("carol".into());
+        let mut p6 = process(45, "cafe\u{301}", 30.0, 100);
+        p6.user = Some("Carol".into());
+        let mut p7 = process(5, "Excluded-A", 0.5, 100);
+        p7.user = Some("aaron".into());
+        let processes = vec![p0, p1, p2, p3, p4, p5, p6, p7];
+
+        let filter = Filter {
+            min_cpu_percent: Some(15.0),
+            ..Filter::default()
+        };
+
+        for key in [SortKey::Name, SortKey::User] {
+            for direction in [SortDirection::Ascending, SortDirection::Descending] {
+                let spec = SortSpec { key, direction };
+                let actual = filter_and_sort(&processes, &filter, spec);
+
+                let mut expected: Vec<usize> = processes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, proc)| filter.matches(proc))
+                    .map(|(index, _)| index)
+                    .collect();
+                expected.sort_by(|&left, &right| {
+                    let ordering = compare(&processes[left], &processes[right], key);
+                    let ordering = match direction {
+                        SortDirection::Ascending => ordering,
+                        SortDirection::Descending => ordering.reverse(),
+                    };
+                    ordering.then_with(|| processes[left].key.pid.cmp(&processes[right].key.pid))
+                });
+
+                assert_eq!(actual, expected, "mismatch for {key:?} {direction:?}");
+            }
+        }
+
+        // Zero-match and single-match filters bypass folding while preserving indices.
+        let none_filter = Filter {
+            min_cpu_percent: Some(99.0),
+            ..Filter::default()
+        };
+        assert!(filter_and_sort(&processes, &none_filter, SortSpec::new(SortKey::Name)).is_empty());
+        let single_filter = Filter {
+            text: "beta".to_string(),
+            ..Filter::default()
+        };
+        assert_eq!(
+            filter_and_sort(&processes, &single_filter, SortSpec::new(SortKey::User)),
+            vec![1]
+        );
+    }
+
+    #[test]
+    fn filtered_text_sort_handles_large_list_with_small_matching_subset() {
+        let mut processes = Vec::with_capacity(2_005);
+        for pid in 1..=2_000u32 {
+            let mut item = process(pid, &format!("Background-{pid:04}"), 0.1, 100);
+            item.user = Some(format!("svc-{pid}"));
+            processes.push(item);
+        }
+        let mut s1 = process(3002, "Zeta", 50.0, 100);
+        s1.user = Some("Bob".into());
+        let mut s2 = process(3001, "alpha", 50.0, 100);
+        s2.user = Some("alice".into());
+        let mut s3 = process(3000, "ALPHA", 50.0, 100);
+        s3.user = Some("ALICE".into());
+        processes.extend([s1, s2, s3]);
+
+        let filter = Filter {
+            min_cpu_percent: Some(40.0),
+            ..Filter::default()
+        };
+        assert_eq!(
+            filter_and_sort(
+                &processes,
+                &filter,
+                SortSpec {
+                    key: SortKey::Name,
+                    direction: SortDirection::Ascending,
+                }
+            ),
+            vec![2002, 2001, 2000]
+        );
+        assert_eq!(
+            filter_and_sort(
+                &processes,
+                &filter,
+                SortSpec {
+                    key: SortKey::User,
+                    direction: SortDirection::Descending,
+                }
+            ),
+            vec![2000, 2002, 2001]
+        );
     }
 }
