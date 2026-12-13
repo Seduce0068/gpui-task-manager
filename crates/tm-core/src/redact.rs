@@ -132,6 +132,14 @@ pub fn redact_snapshot(snapshot: &mut SystemSnapshot, ids: &RedactionIdentifiers
     if snapshot.hostname.is_some() {
         snapshot.hostname = Some("host".to_string());
     }
+    if let Some(os_name) = &mut snapshot.os_name {
+        let redacted = redact_text(os_name, ids);
+        *os_name = redacted;
+    }
+    if let Some(kernel_version) = &mut snapshot.kernel_version {
+        let redacted = redact_text(kernel_version, ids);
+        *kernel_version = redacted;
+    }
     for process in &mut snapshot.processes {
         if process.user.is_some() {
             process.user = Some("user".to_string());
@@ -139,11 +147,19 @@ pub fn redact_snapshot(snapshot: &mut SystemSnapshot, ids: &RedactionIdentifiers
         process.command = redact_text(&process.command, ids);
         process.name = redact_text(&process.name, ids);
     }
-    // Mount points can live under the user's home. Network interface names and
-    // sensor labels are deliberately NOT touched: `is_virtual_interface()` uses
-    // the name to classify traffic and would mis-count it after redaction.
+    // Mount points can live under the user's home. Network interface names are
+    // deliberately NOT touched: `is_virtual_interface()` uses the name to
+    // classify traffic and would mis-count it after redaction. Classification
+    // has already happened by export time, so the exporters mask those names
+    // on their private copy instead.
     for disk in &mut snapshot.disks {
         disk.mount_point = redact_text(&disk.mount_point, ids);
+    }
+    // Sensor labels are display text only (no classification reads them), and
+    // can embed a host-specific identifier, so they are masked here together
+    // with the battery names and cgroup labels below.
+    for component in &mut snapshot.components {
+        component.label = redact_text(&component.label, ids);
     }
     // Battery names come from sysfs and cgroup labels are derived from /proc
     // paths; both can embed a user name or host-specific identifier. Neither is
@@ -427,6 +443,42 @@ mod tests {
             "{snapshot:?}"
         );
         assert_eq!(snapshot.power.batteries[0].capacity_percent, Some(42));
+    }
+
+    #[test]
+    fn redact_snapshot_masks_os_kernel_and_component_labels() {
+        use crate::model::{ComponentSnapshot, NetworkInterfaceSnapshot, NetworkSnapshot};
+
+        let ids = RedactionIdentifiers {
+            home: "/home/alice",
+            user: "alice",
+            hostname: "my-host",
+        };
+        let mut snapshot = SystemSnapshot {
+            os_name: Some("Linux on my-host (alice)".into()),
+            kernel_version: Some("6.11-my-host+alice".into()),
+            components: vec![ComponentSnapshot {
+                label: "my-host CPU Package alice".into(),
+                temperature_c: Some(42.0),
+                max_c: None,
+                critical_c: None,
+            }],
+            network: NetworkSnapshot {
+                interfaces: vec![NetworkInterfaceSnapshot {
+                    name: "my-host-eth0".into(),
+                    received_bytes: 10,
+                    transmitted_bytes: 20,
+                }],
+            },
+            ..SystemSnapshot::default()
+        };
+        redact_snapshot(&mut snapshot, &ids);
+        assert_eq!(snapshot.os_name.as_deref(), Some("Linux on host (user)"));
+        assert_eq!(snapshot.kernel_version.as_deref(), Some("6.11-host+user"));
+        assert_eq!(snapshot.components[0].label, "host CPU Package user");
+        // Interface names stay untouched here: traffic classification reads
+        // them. Exporters mask them later on their private copy.
+        assert_eq!(snapshot.network.interfaces[0].name, "my-host-eth0");
     }
 
     #[test]

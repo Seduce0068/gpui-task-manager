@@ -79,6 +79,11 @@ fn mark_startup_ready() {
 /// This is additive: it never touches `body[data-gpui-proof]`, the settings
 /// notice node or the shell's `aria-live` mirror, so an empty canvas never
 /// masquerades as a successful start.
+///
+/// When the static `#tm-web-startup-error` node is absent (for example it
+/// was removed by an earlier cleanup) a replacement node is created and
+/// appended to `document.body`, so the failure is still visible instead of
+/// being dropped silently.
 #[cfg(target_family = "wasm")]
 fn publish_startup_error_dom() {
     let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -87,12 +92,29 @@ fn publish_startup_error_dom() {
     if let Some(loading) = document.get_element_by_id(STARTUP_LOADING_DOM_ID) {
         loading.remove();
     }
-    if let Some(error) = document.get_element_by_id(STARTUP_ERROR_DOM_ID) {
-        if error.text_content().as_deref() != Some(STARTUP_ERROR_TEXT) {
-            error.set_text_content(Some(STARTUP_ERROR_TEXT));
+    let error = match document.get_element_by_id(STARTUP_ERROR_DOM_ID) {
+        Some(error) => error,
+        None => {
+            let Ok(element) = document.create_element("div") else {
+                return;
+            };
+            if element.set_attribute("id", STARTUP_ERROR_DOM_ID).is_err() {
+                return;
+            }
+            let _ = element.set_attribute("role", "alert");
+            let Some(body) = document.body() else {
+                return;
+            };
+            if body.append_child(&element).is_err() {
+                return;
+            }
+            element
         }
-        let _ = error.remove_attribute("hidden");
+    };
+    if error.text_content().as_deref() != Some(STARTUP_ERROR_TEXT) {
+        error.set_text_content(Some(STARTUP_ERROR_TEXT));
     }
+    let _ = error.remove_attribute("hidden");
 }
 
 /// GPUI のウィンドウ可視性を `tm_core` の表現へ写像する（R3 web wiring）。
@@ -108,7 +130,15 @@ fn window_visibility_for(visibility: gpui::WindowVisibility) -> tm_core::WindowV
     }
 }
 
-/// Returns `true` only when the application window was created successfully.
+/// Launches the application and returns `true` when `app.run` itself
+/// returned without panicking.
+///
+/// On wasm `Application::run` returns immediately (graphics initialisation
+/// and window creation continue asynchronously), so the return value cannot
+/// mean "the window exists": [`WINDOW_READY`] is set and the loading/error
+/// overlays are cleared by the spawned task only after `window_task`
+/// resolves successfully, and the error overlay is published there on
+/// failure instead.
 #[cfg(target_family = "wasm")]
 fn run() -> bool {
     // WebPlatform を直接構築する理由:
@@ -124,7 +154,6 @@ fn run() -> bool {
     let http_client = std::sync::Arc::new(platform.fetch_http_client());
     let app = Application::with_platform(platform).with_http_client(http_client);
 
-    WINDOW_READY.store(true, std::sync::atomic::Ordering::SeqCst);
     app.run(|cx: &mut App| {
         if let Err(error) = load_fonts(cx) {
             log::error!("フォントのロードに失敗: {error:#}");
@@ -151,8 +180,12 @@ fn run() -> bool {
                 app
             })
         });
-        cx.spawn(async move |_cx| {
-            if let Err(error) = window_task.await {
+        cx.spawn(async move |_cx| match window_task.await {
+            Ok(_) => {
+                WINDOW_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+                mark_startup_ready();
+            }
+            Err(error) => {
                 log::error!("ウィンドウ作成に失敗: {error:#}");
                 WINDOW_READY.store(false, std::sync::atomic::Ordering::SeqCst);
                 publish_startup_error_dom();
@@ -160,7 +193,7 @@ fn run() -> bool {
         })
         .detach();
     });
-    WINDOW_READY.load(std::sync::atomic::Ordering::SeqCst)
+    true
 }
 
 #[cfg(target_family = "wasm")]
@@ -174,7 +207,10 @@ pub fn start() {
         run()
     }));
     match outcome {
-        Ok(true) => mark_startup_ready(),
+        // `run()` returning only means the launch was handed to the async
+        // platform; the spawned window task calls `mark_startup_ready()`
+        // after `Ok` and `publish_startup_error_dom()` after `Err`.
+        Ok(true) => {}
         Ok(false) => publish_startup_error_dom(),
         Err(_) => publish_startup_error_dom(),
     }
