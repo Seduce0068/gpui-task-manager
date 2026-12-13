@@ -607,8 +607,11 @@ impl SamplingProfile {
     }
 }
 
-/// Sampling interval in milliseconds used when the window is visible on mains power (R1-I11).
-pub const INTERACTIVE_INTERVAL_MS: u64 = 1_000;
+/// Sampling interval floor in milliseconds used when the window is visible on mains power (R1-I11).
+///
+/// Matches the fastest UI preset (`0.5s` / 500 ms) so interactive AC sessions
+/// honour all UI refresh presets without silently clamping 0.5 s up to 1 s.
+pub const INTERACTIVE_INTERVAL_MS: u64 = 500;
 /// Sampling interval in milliseconds used while the window is hidden (R1-I11).
 pub const BACKGROUND_INTERVAL_MS: u64 = 5_000;
 /// Sampling interval in milliseconds used while running on battery (R1-I11).
@@ -1235,15 +1238,23 @@ mod tests {
     #[test]
     fn sampling_plan_is_a_floor_not_an_accelerator() {
         let configured = std::time::Duration::from_millis(1_000);
-        // Interactive: the existing 1 s cadence is byte-for-byte unchanged.
-        assert_eq!(
-            SamplingPlan {
-                interval_ms: INTERACTIVE_INTERVAL_MS,
-                profile: SamplingProfile::Interactive,
-            }
-            .effective_interval(configured),
-            configured
-        );
+        // Interactive: the existing 1 s cadence is byte-for-byte unchanged,
+        // and the 0.5 s UI preset is also permitted verbatim on AC power.
+        for preset in [
+            std::time::Duration::from_millis(500),
+            configured,
+            std::time::Duration::from_millis(2_000),
+            std::time::Duration::from_millis(5_000),
+        ] {
+            assert_eq!(
+                SamplingPlan {
+                    interval_ms: INTERACTIVE_INTERVAL_MS,
+                    profile: SamplingProfile::Interactive,
+                }
+                .effective_interval(preset),
+                preset
+            );
+        }
         // Battery and background plans slow a too-fast setting down.
         for (interval_ms, profile) in [
             (BATTERY_INTERVAL_MS, SamplingProfile::Battery),
