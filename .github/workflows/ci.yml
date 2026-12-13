@@ -209,6 +209,8 @@ jobs:
           tool: trunk
       - name: Build web distribution
         run: cd web && trunk build --release
+      - name: Verify bundled font license
+        run: test -f web/dist/LICENSE-IBM-Plex.txt
       - uses: actions/upload-artifact@v7
         with:
           name: gpui-task-manager-web

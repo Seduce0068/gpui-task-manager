@@ -16,7 +16,10 @@
 use std::fmt::Write as _;
 
 use crate::model::{BatteryState, PowerSource, ProcessStatus, SamplingProfile, SystemSnapshot};
-use crate::redact::{redact_snapshot, redact_text, RedactionIdentifiers};
+use crate::redact::{
+    redact_snapshot, redact_text, scrub_token_flags_from_snapshot, RedactionIdentifiers,
+};
+use crate::sanitize::sanitize_snapshot;
 
 /// Header row of the process CSV written by [`snapshot_to_csv`].
 ///
@@ -27,12 +30,16 @@ pub const PROCESS_CSV_HEADER: &str = "sampled_at_unix_millis,pid,start_time_secs
 /// Returns an owned, fully redacted copy of `snapshot`.
 ///
 /// This is the exact data the exporters convert. [`crate::redact::redact_snapshot`]
-/// covers the host name, process user/name/command and disk mount points, but
+/// covers the host name, OS name, kernel version, process user/name/command,
+/// disk mount points, sensor labels, battery names and cgroup labels, but
 /// deliberately leaves network interface names untouched because
 /// `is_virtual_interface()` classifies traffic by name. Classification has
 /// already happened by the time a snapshot is exported, so the exporters also
-/// mask the remaining display strings (OS name, kernel version, interface names
-/// and sensor labels) on their private copy.
+/// mask the interface names on their private copy, scrub `--token`-flag values
+/// from process argv text, and sanitise every display string (control
+/// characters, ANSI sequences, bidi/format characters, truncation). Token
+/// scrubbing runs before sanitisation so truncation cannot leave a partial
+/// token value behind.
 ///
 /// The input snapshot is never mutated and `ids` must be built from values
 /// captured **before** any redaction (see [`RedactionIdentifiers`]).
@@ -42,17 +49,10 @@ pub fn redact_for_export(
 ) -> SystemSnapshot {
     let mut copy = snapshot.clone();
     redact_snapshot(&mut copy, ids);
-    if let Some(os_name) = copy.os_name.take() {
-        copy.os_name = Some(redact_text(&os_name, ids));
-    }
-    if let Some(kernel_version) = copy.kernel_version.take() {
-        copy.kernel_version = Some(redact_text(&kernel_version, ids));
-    }
+    scrub_token_flags_from_snapshot(&mut copy);
+    sanitize_snapshot(&mut copy);
     for interface in &mut copy.network.interfaces {
         interface.name = redact_text(&interface.name, ids);
-    }
-    for component in &mut copy.components {
-        component.label = redact_text(&component.label, ids);
     }
     copy
 }
@@ -111,7 +111,9 @@ pub fn snapshot_to_csv(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_>
 /// [`crate::WIRE_SCHEMA_VERSION`]. Field names and enum spellings match serde's
 /// representation of the model types, so consumers can parse both the live
 /// endpoint and an exported file with the same struct. Non-finite `f32` values
-/// are replaced with `0.0` because JSON has no `NaN` / `Infinity` literals.
+/// are replaced with `0.0` because JSON has no `NaN` / `Infinity` literals, and
+/// `-0.0` is normalised to `0.0`; negative finite values (e.g. a below-zero
+/// sensor temperature) are preserved as-is.
 pub fn snapshot_to_json(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_>) -> String {
     let snap = redact_for_export(snapshot, ids);
     let mut out = String::with_capacity(2_048 + snap.processes.len() * 512);
@@ -131,6 +133,18 @@ pub fn snapshot_to_json(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_
     out.push_str("{\n");
     push_key(&mut out, 3, "unix_millis");
     push_display(&mut out, snap.sampled_at.unix_millis);
+    out.push('\n');
+    push_indent(&mut out, 2);
+    out.push_str("},\n");
+
+    // `sampled_elapsed` is a serde Duration object (`{secs, nanos}`) on the wire.
+    push_key(&mut out, 2, "sampled_elapsed");
+    out.push_str("{\n");
+    push_key(&mut out, 3, "secs");
+    push_display(&mut out, snap.sampled_elapsed.as_secs());
+    out.push_str(",\n");
+    push_key(&mut out, 3, "nanos");
+    push_display(&mut out, snap.sampled_elapsed.subsec_nanos());
     out.push('\n');
     push_indent(&mut out, 2);
     out.push_str("},\n");
@@ -391,7 +405,15 @@ fn push_display<T: std::fmt::Display>(out: &mut String, value: T) {
 }
 
 fn push_f32(out: &mut String, value: f32) {
-    push_display(out, crate::normalise_percent(value));
+    // Only non-finite values and `-0.0` (`value == 0.0` covers both zero
+    // signs) are normalised; negative finite values such as below-zero sensor
+    // temperatures keep their sign.
+    let value = if value.is_finite() && value != 0.0 {
+        value
+    } else {
+        0.0
+    };
+    push_display(out, value);
 }
 
 fn push_optional<T>(out: &mut String, value: Option<T>, push: fn(&mut String, T)) {
@@ -695,6 +717,47 @@ mod tests {
     }
 
     #[test]
+    fn redact_for_export_scrubs_token_flags_and_sanitises_display_strings() {
+        let mut snapshot = secret_snapshot();
+        snapshot.processes[0].command = "tm-agent --token supersecret123 --once".into();
+        snapshot.processes[0].name = "evil\u{1b}[31m\u{202e}name\nnext".into();
+        snapshot.processes.push(crate::model::ProcessSnapshot {
+            name: "--token inlinevalue".into(),
+            command: format!("{} --token supersecret123 --once", "x".repeat(200)),
+            ..crate::model::ProcessSnapshot::default()
+        });
+        let redacted = redact_for_export(&snapshot, &secret_ids());
+        // Token-flag values are masked in both command and name, including a
+        // long command whose value sits beyond the display truncation point:
+        // scrubbing runs before sanitisation, so no partial value survives.
+        assert_eq!(redacted.processes[0].command, "tm-agent --token *** --once");
+        assert_eq!(redacted.processes[1].name, "--token ***");
+        assert!(
+            redacted.processes[1].command.contains("--token *** --once"),
+            "long command token must be masked before truncation: {}",
+            redacted.processes[1].command
+        );
+        assert!(
+            !redacted.processes[1].command.contains("supersecret123"),
+            "partial token value leaked: {}",
+            redacted.processes[1].command
+        );
+        // ANSI escapes, bidi controls and raw newlines never reach the output.
+        assert_eq!(redacted.processes[0].name, "evil name next");
+        for output in [
+            snapshot_to_csv(&snapshot, &secret_ids()),
+            snapshot_to_json(&snapshot, &secret_ids()),
+        ] {
+            for leaked in ["supersecret123", "inlinevalue", "\u{1b}", "\u{202e}"] {
+                assert!(
+                    !output.contains(leaked),
+                    "export leaked {leaked:?}: {output}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn csv_export_redacts_every_display_string() {
         let csv = snapshot_to_csv(&secret_snapshot(), &secret_ids());
         for secret in SECRETS {
@@ -762,19 +825,30 @@ mod tests {
             ..crate::model::ProcessSnapshot::default()
         });
         let csv = snapshot_to_csv(&snapshot, &secret_ids());
-        // Header terminator, the quoted CRLF inside the command, and the row
-        // terminator: three LFs total. The CRLF must remain inside one field.
+        // `redact_for_export` sanitises display strings before the CSV layer,
+        // so the command CRLF collapses to a space and never reaches the
+        // writer: only the header and row terminators remain.
         assert_eq!(
             csv.matches('\n').count(),
-            3,
-            "a command newline must stay quoted: {csv}"
+            2,
+            "sanitised command must not contain a raw newline: {csv}"
+        );
+        assert!(
+            !csv.contains('\r'),
+            "sanitised CSV must not contain CR: {csv}"
         );
         assert!(csv.contains("\"a,b\"\"c\""), "{csv}");
-        // The apostrophe sits *inside* the RFC 4180 quotes so a comma or
-        // newline in the value cannot split the field (R29 export audit).
-        assert!(csv.contains("\"'=cmd|' /C calc'!A0\r\nnext\""), "{csv}");
+        // The leading '=' is still neutralised with an apostrophe, so a
+        // spreadsheet cannot interpret the command as a formula.
+        assert!(csv.contains("'=cmd|' /C calc'!A0 next"), "{csv}");
         // Empty Option fields stay empty instead of inventing a value.
-        assert!(csv.contains("0,0,0,,,\"'=cmd|'"), "{csv}");
+        assert!(csv.contains("0,0,0,,,'=cmd|'"), "{csv}");
+        // The RFC 4180 quoting itself is pinned at the helper layer, where a
+        // CRLF can still reach `csv_text` directly (R29 export audit).
+        assert_eq!(
+            csv_text("=cmd|' /C calc'!A0\r\nnext"),
+            "\"'=cmd|' /C calc'!A0\r\nnext\""
+        );
     }
 
     #[test]
@@ -828,12 +902,52 @@ mod tests {
         snapshot.cpu.total_percent = f32::NAN;
         let json = snapshot_to_json(&snapshot, &secret_ids());
         assert_well_formed_json(&json);
+        // Display sanitisation in `redact_for_export` replaces the tab and
+        // newline with spaces before the JSON writer sees the command; quote
+        // and backslash escaping still applies at the writer layer.
         assert!(
-            json.contains("quote \\\" backslash \\\\ tab \\t newline \\n"),
+            json.contains("quote \\\" backslash \\\\ tab newline"),
             "{json}"
+        );
+        assert!(
+            !json.contains("\\t") && !json.contains("\\n"),
+            "sanitised command must carry no escaped control characters: {json}"
         );
         assert!(json.contains("\"cpu_percent\": 0"), "{json}");
         assert!(json.contains("\"total_percent\": 0"), "{json}");
+        // Control-character escaping is pinned at the writer layer, where
+        // such characters can still reach `push_json_string` directly.
+        let mut escaped = String::new();
+        push_json_string(&mut escaped, "tab\tnewline\nquote\"backslash\\");
+        assert_eq!(escaped, "\"tab\\tnewline\\nquote\\\"backslash\\\\\"");
+    }
+
+    #[test]
+    fn json_preserves_negative_temperatures_and_only_normalises_non_finite_and_negative_zero() {
+        // Spec change: `push_f32` no longer routes through
+        // `normalise_percent`, which clamped every negative value to zero and
+        // silently turned a -5°C sensor reading into 0.
+        let mut snapshot = SystemSnapshot::default();
+        snapshot.cpu.per_core_percent = vec![-0.0, -1.5, f32::INFINITY];
+        snapshot.components.push(crate::model::ComponentSnapshot {
+            label: "sensor".into(),
+            temperature_c: Some(-5.0),
+            max_c: Some(-0.0),
+            critical_c: Some(f32::NAN),
+        });
+        let json = snapshot_to_json(&snapshot, &secret_ids());
+        assert_well_formed_json(&json);
+        assert!(json.contains("\"temperature_c\": -5"), "{json}");
+        assert!(json.contains("\"max_c\": 0"), "{json}");
+        assert!(json.contains("\"critical_c\": 0"), "{json}");
+        assert!(
+            json.contains("\"per_core_percent\": [0, -1.5, 0]"),
+            "{json}"
+        );
+        assert!(
+            !json.contains("-0"),
+            "negative zero must not be exported: {json}"
+        );
     }
 
     #[test]

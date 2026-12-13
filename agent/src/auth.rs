@@ -9,8 +9,6 @@
 //! secret byte by byte through timing.
 
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::Read;
 
 use crate::http::Request;
 
@@ -20,15 +18,14 @@ pub const TOKEN_BYTES: usize = 32;
 /// Generates a fresh bearer token from the OS CSPRNG.
 ///
 /// There is deliberately no time/PID fallback: a locally predictable token
-/// would make the loopback "security boundary" meaningless. If `/dev/urandom`
-/// cannot be read the agent fails to start rather than emitting a weak secret.
+/// would make the loopback "security boundary" meaningless. Entropy comes
+/// from the OS CSPRNG through the cross-platform `getrandom` crate (no
+/// platform-specific device path is opened directly); if no entropy source
+/// is available the agent fails to start rather than emitting a weak secret.
 pub fn generate_token() -> Result<String, String> {
     let mut bytes = [0u8; TOKEN_BYTES];
-    let mut device =
-        File::open("/dev/urandom").map_err(|err| format!("/dev/urandom を読めません: {err}"))?;
-    device
-        .read_exact(&mut bytes)
-        .map_err(|err| format!("/dev/urandom から読み取れません: {err}"))?;
+    getrandom::fill(&mut bytes)
+        .map_err(|err| format!("OS の CSPRNG からトークンを生成できません: {err}"))?;
     Ok(hex_encode(&bytes))
 }
 
@@ -82,8 +79,8 @@ mod tests {
 
     #[test]
     fn generated_tokens_are_hex_and_unique() {
-        let first = generate_token().expect("urandom");
-        let second = generate_token().expect("urandom");
+        let first = generate_token().expect("csprng");
+        let second = generate_token().expect("csprng");
         assert_eq!(first.len(), TOKEN_BYTES * 2);
         assert!(first.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(first, second, "two tokens must differ");
@@ -93,7 +90,7 @@ mod tests {
     fn generated_tokens_are_lower_case_hex() {
         // Tokens are compared byte-wise (constant_time_eq), so a producer that
         // emitted upper-case hex would silently break every presented token.
-        let token = generate_token().expect("urandom");
+        let token = generate_token().expect("csprng");
         assert_eq!(token, token.to_ascii_lowercase());
         assert_eq!(token.len(), TOKEN_BYTES * 2);
         assert!(token
