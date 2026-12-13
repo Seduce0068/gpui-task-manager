@@ -328,6 +328,9 @@ impl TaskManagerApp {
             DataSource::Demo(_) => None,
         };
         cx.spawn(async move |this, cx| {
+            // Consecutive non-auth live failures; drives the exponential
+            // backoff below and resets on the first success.
+            let mut consecutive_failures: u32 = 0;
             loop {
                 // `?agent=` / `#token=` can change without a page reload when
                 // the loopback agent is restarted with a fresh token. Re-read
@@ -344,12 +347,29 @@ impl TaskManagerApp {
                 match &live {
                     Some(client) => {
                         let result = client.fetch_snapshot().await;
-                        let alive = this.update(cx, |app, cx| {
+                        let succeeded = result.is_ok();
+                        // `handle_live_result` records `reconnect_required`
+                        // for 401/403 auth rejections; surface it so this
+                        // loop can stop polling a credential that will never
+                        // become valid again until the user re-enters it.
+                        let outcome = this.update(cx, |app, cx| {
                             app.handle_live_result(result);
                             cx.notify();
+                            app.reconnect_required
                         });
-                        if alive.is_err() {
-                            break;
+                        match outcome {
+                            // Auth failure: stop automatic polling. The
+                            // reconnect guidance tells the user to paste the
+                            // fresh `#token=` URL and reload, which starts a
+                            // new sampler with the new credential.
+                            Ok(true) => break,
+                            Ok(false) => {}
+                            Err(_) => break,
+                        }
+                        if succeeded {
+                            consecutive_failures = 0;
+                        } else {
+                            consecutive_failures = consecutive_failures.saturating_add(1);
                         }
                     }
                     None => {
@@ -360,14 +380,18 @@ impl TaskManagerApp {
                         if alive.is_err() {
                             break;
                         }
+                        consecutive_failures = 0;
                     }
                 }
                 // Read *after* the sample so the newest applied interval (preset
                 // click or persisted settings) decides the next wait. Never
                 // freeze the cadence at startup. `effective_interval` also
                 // applies the adaptive power plan as a floor (R1-I11).
+                // After a communication failure the wait backs off
+                // exponentially (capped) instead of hammering a dead agent
+                // at the healthy cadence.
                 let interval = match this.update(cx, |app, _| {
-                    sampler_wait(app.dashboard.effective_interval())
+                    sampler_poll_wait(app.dashboard.effective_interval(), consecutive_failures)
                 }) {
                     Ok(interval) => interval,
                     Err(_) => break,
@@ -2774,6 +2798,28 @@ fn sampler_wait(interval: Duration) -> Duration {
     interval.clamp(MIN_REFRESH_INTERVAL, MAX_REFRESH_INTERVAL)
 }
 
+/// Upper bound for the failure backoff in [`sampler_poll_wait`].
+const SAMPLER_MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Resolves the wait before the next poll.
+///
+/// With no consecutive failures this is exactly [`sampler_wait`]. After
+/// communication failures the base interval doubles per failure
+/// (`base`, `2x`, `4x`, ...) capped at [`SAMPLER_MAX_BACKOFF`], so a dead or
+/// unreachable agent is retried ever more slowly while a healthy agent
+/// keeps the configured cadence. Auth failures never reach this wait: the
+/// sampler stops instead (see `spawn_sampler`).
+fn sampler_poll_wait(interval: Duration, consecutive_failures: u32) -> Duration {
+    let base = sampler_wait(interval);
+    if consecutive_failures <= 1 {
+        return base;
+    }
+    let factor = 1u32 << (consecutive_failures - 1).min(16);
+    base.checked_mul(factor)
+        .unwrap_or(SAMPLER_MAX_BACKOFF)
+        .min(SAMPLER_MAX_BACKOFF)
+}
+
 /// Appends the refresh-interval field to the DOM proof string.
 ///
 /// Additive only: existing `key=value;` pairs stay byte-for-byte identical, so
@@ -3005,12 +3051,90 @@ fn overlay_text(message: String, color: u32) -> Div {
         .child(div().text_sm().text_color(rgb(color)).child(message))
 }
 
+// In-memory copy of the `#token=` fragment value (wasm only).
+//
+// The fragment entry is removed from the address bar right after the token
+// is read into memory (see `agent_config_from_url`), so later polls can no
+// longer read it from the URL. This cache is what lets those polls keep
+// presenting the same token; a freshly pasted `#token=` replaces it.
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static URL_FRAGMENT_TOKEN: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_family = "wasm")]
+fn cached_url_token() -> Option<String> {
+    URL_FRAGMENT_TOKEN.with(|cache| cache.borrow().clone())
+}
+
+#[cfg(target_family = "wasm")]
+fn store_url_token(token: Option<String>) {
+    URL_FRAGMENT_TOKEN.with(|cache| *cache.borrow_mut() = token);
+}
+
+/// Removes every `token` parameter from a URL fragment (without the `#`).
+///
+/// Remaining parameters keep their original order and encoding. Pure so the
+/// scrubbing rule is testable on the native host.
+fn fragment_without_token(fragment: &str) -> String {
+    fragment
+        .split('&')
+        .filter(|part| part.split('=').next().unwrap_or("") != "token")
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// Returns `href` with any `token` fragment parameter removed.
+///
+/// The `#` itself is dropped when no parameter remains. Pure so the URL
+/// rewrite handed to `history.replaceState` is testable on the native host.
+fn url_without_fragment_token(href: &str) -> String {
+    match href.split_once('#') {
+        None => href.to_string(),
+        Some((base, fragment)) => {
+            let rest = fragment_without_token(fragment);
+            if rest.is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}#{rest}")
+            }
+        }
+    }
+}
+
+/// Rewrites the current URL without the `token` fragment parameter.
+///
+/// `replaceState` neither reloads nor adds a history entry, so the sampler
+/// keeps running while the secret disappears from the address bar, from
+/// screenshots and from anything that copies the visible URL.
+#[cfg(target_family = "wasm")]
+fn scrub_url_fragment_token(location: &web_sys::Location) {
+    let Ok(href) = location.href() else {
+        return;
+    };
+    let scrubbed = url_without_fragment_token(&href);
+    if scrubbed == href {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(history) = window.history() else {
+        return;
+    };
+    let _ = history.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&scrubbed));
+}
+
 /// Reads `?agent=<url>#token=<token>` from the page URL.
 ///
 /// The endpoint comes from the query string; the token comes from the URL
 /// **fragment**, which browsers do not send to the server and do not include in
-/// the `Referer` header. The token is only kept in memory: it is never written
-/// to the DOM, the title, the console or the agent request URL.
+/// the `Referer` header. Right after the token is read into memory it is
+/// scrubbed from the fragment with `history.replaceState`, so the secret does
+/// not linger in the address bar; later polls reuse the in-memory copy (and a
+/// newly pasted `#token=` replaces it). The token is only kept in memory: it
+/// is never written to the DOM, the title, the console or the agent request URL.
 fn agent_config_from_url() -> Option<AgentConfig> {
     #[cfg(target_family = "wasm")]
     {
@@ -3025,15 +3149,32 @@ fn agent_config_from_url() -> Option<AgentConfig> {
         if endpoint.is_empty() {
             return None;
         }
-        let token = location
+        let fragment = location
             .hash()
             .ok()
-            .and_then(|hash| hash.strip_prefix('#').map(str::to_string))
-            .and_then(|fragment| {
-                web_sys::UrlSearchParams::new_with_str(&fragment)
-                    .ok()
-                    .and_then(|params| params.get("token"))
-            });
+            .and_then(|hash| hash.strip_prefix('#').map(str::to_string));
+        let url_token = fragment.as_deref().and_then(|fragment| {
+            web_sys::UrlSearchParams::new_with_str(fragment)
+                .ok()
+                .and_then(|params| params.get("token"))
+        });
+        // Read into memory first, then remove `token` from the address bar.
+        // A token-less fragment reuses the memory copy so the per-cycle
+        // config refresh does not mistake the scrubbed URL for "no token".
+        let token = match url_token {
+            Some(token) if !token.trim().is_empty() => {
+                let token = Some(token);
+                store_url_token(token.clone());
+                token
+            }
+            _ => cached_url_token(),
+        };
+        if fragment
+            .as_deref()
+            .is_some_and(|fragment| fragment_without_token(fragment) != fragment)
+        {
+            scrub_url_fragment_token(&location);
+        }
         Some(AgentConfig::new(endpoint, token))
     }
     #[cfg(not(target_family = "wasm"))]
@@ -3113,6 +3254,39 @@ mod tests {
     }
 
     #[test]
+    fn fragment_token_scrub_removes_only_the_token_parameter() {
+        // The shape the agent prints: a lone `#token=`.
+        assert_eq!(fragment_without_token("token=secret"), "");
+        assert_eq!(
+            url_without_fragment_token(
+                "http://127.0.0.1:5173/?agent=http://127.0.0.1:18787#token=secret"
+            ),
+            "http://127.0.0.1:5173/?agent=http://127.0.0.1:18787"
+        );
+        // Neighbouring parameters survive in order; only `token` goes.
+        assert_eq!(
+            fragment_without_token("foo=1&token=secret&bar=2"),
+            "foo=1&bar=2"
+        );
+        assert_eq!(
+            url_without_fragment_token("http://127.0.0.1:5173/#token=secret&x=1"),
+            "http://127.0.0.1:5173/#x=1"
+        );
+        // No token parameter: unchanged, including look-alike names.
+        assert_eq!(fragment_without_token("tokenx=1&other"), "tokenx=1&other");
+        assert_eq!(
+            url_without_fragment_token("http://127.0.0.1:5173/#tokenx=1"),
+            "http://127.0.0.1:5173/#tokenx=1"
+        );
+        assert_eq!(
+            url_without_fragment_token("http://127.0.0.1:5173/?agent=a"),
+            "http://127.0.0.1:5173/?agent=a"
+        );
+        // A bare `token` flag is scrubbed too and cannot linger as a secret.
+        assert_eq!(fragment_without_token("token&x=1"), "x=1");
+    }
+
+    #[test]
     fn sampler_wait_tracks_the_applied_interval_and_clamps() {
         // UI / 復元後の interval_ms がサンプラーへそのまま渡ること。
         assert_eq!(
@@ -3123,6 +3297,32 @@ mod tests {
         assert_eq!(
             sampler_wait(Duration::from_secs(3_600)),
             MAX_REFRESH_INTERVAL
+        );
+    }
+
+    #[test]
+    fn sampler_poll_wait_backs_off_exponentially_and_caps() {
+        let base = Duration::from_secs(1);
+        // Healthy cadence and the first failure keep the configured interval.
+        assert_eq!(sampler_poll_wait(base, 0), base);
+        assert_eq!(sampler_poll_wait(base, 1), base);
+        // Each further consecutive failure doubles the wait.
+        assert_eq!(sampler_poll_wait(base, 2), Duration::from_secs(2));
+        assert_eq!(sampler_poll_wait(base, 3), Duration::from_secs(4));
+        assert_eq!(sampler_poll_wait(base, 4), Duration::from_secs(8));
+        assert_eq!(sampler_poll_wait(base, 5), Duration::from_secs(16));
+        // The cap bounds the wait even for a long outage (and huge counts
+        // cannot overflow the shift or the multiplication).
+        assert_eq!(sampler_poll_wait(base, 6), SAMPLER_MAX_BACKOFF);
+        assert_eq!(sampler_poll_wait(base, u32::MAX), SAMPLER_MAX_BACKOFF);
+        // The base itself is clamped first, at both ends of the range.
+        assert_eq!(
+            sampler_poll_wait(Duration::from_millis(1), 2),
+            MIN_REFRESH_INTERVAL * 2
+        );
+        assert_eq!(
+            sampler_poll_wait(Duration::from_secs(3_600), 3),
+            SAMPLER_MAX_BACKOFF
         );
     }
 

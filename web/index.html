@@ -3,10 +3,17 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*; object-src 'none'; base-uri 'none'; form-action 'self'; worker-src 'self' blob:"
+    />
     <title>GPUI タスクマネージャー (Web)</title>
     <link rel="icon" href="data:," />
     <!-- trunk: Rust(wgpu) アプリをビルドして wasm-bindgen で読み込む -->
     <link data-trunk rel="rust" data-wasm-opt="z" />
+    <!-- 配布物に IBM Plex フォントのライセンス本文を含める -->
+    <link data-trunk rel="copy-file" href="assets/fonts/LICENSE-IBM-Plex.txt" />
     <style>
       html,
       body {

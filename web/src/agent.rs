@@ -133,6 +133,12 @@ pub(crate) struct SnapshotEnvelope {
 
 /// Returns `true` only for a loopback HTTP endpoint.
 ///
+/// The endpoint must be a bare origin (`http://host[:port]`): any path,
+/// query, fragment, userinfo or backslash is rejected, because endpoints are
+/// later concatenated with `/api/v1/...` paths and a smuggled suffix would
+/// silently retarget the request. A present port must be a strict decimal
+/// `u16` in `1..=65535` (`0` and overflow values are rejected).
+///
 /// The token comes from the URL fragment and is sent as a Bearer header. If a
 /// page can be made to load with `?agent=https://attacker.example/`, the token
 /// would be handed to that host. Keep this check textual so it stays testable
@@ -141,7 +147,16 @@ pub(crate) fn is_loopback_http_endpoint(endpoint: &str) -> bool {
     let Some(rest) = endpoint.strip_prefix("http://") else {
         return false;
     };
-    let authority = rest.split('/').next().unwrap_or("");
+    if rest.is_empty()
+        || rest.bytes().any(|byte| {
+            matches!(byte, b'/' | b'?' | b'#' | b'@' | b'\\')
+                || byte.is_ascii_whitespace()
+                || byte.is_ascii_control()
+        })
+    {
+        return false;
+    }
+    let authority = rest;
     // An IPv6 literal contains colons; only split off a port after the closing
     // bracket so `http://[::1]` (default port) is accepted too.
     let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
@@ -168,7 +183,13 @@ pub(crate) fn is_loopback_http_endpoint(endpoint: &str) -> bool {
     }
     match port {
         None => true,
-        Some(port) => !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()),
+        Some(port) => {
+            // Strict decimal digits first (`+80` parses as a `u16` but is not
+            // a port a browser would accept), then the `u16` range check.
+            !port.is_empty()
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|value| value >= 1)
+        }
     }
 }
 
@@ -437,7 +458,7 @@ where
 fn content_length_exceeds_cap(declared: Option<&str>) -> bool {
     declared
         .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|len| len >= MAX_SNAPSHOT_BYTES)
+        .is_some_and(|len| len > MAX_SNAPSHOT_BYTES)
 }
 
 /// Reads `body` into `out`, stopping as soon as `aborted()` turns true or the
@@ -466,10 +487,17 @@ where
             return Err(BODY_ABORTED_ERROR);
         }
         let used = out.len() as u64;
-        if used >= limit {
+        if used > limit {
             return Err(SIZE_LIMIT_ERROR);
         }
-        let want = (limit - used).min(BODY_READ_CHUNK as u64) as usize;
+        // At exactly `limit` bytes the body is only acceptable if it ends
+        // here, so probe with a single byte instead of rejecting outright:
+        // EOF (`read == 0`) fits exactly, one more byte exceeds the cap.
+        let want = if used == limit {
+            1
+        } else {
+            (limit - used).min(BODY_READ_CHUNK as u64) as usize
+        };
         let read = body.read(&mut scratch[..want]).await.map_err(|error| {
             // Same detail-to-console / summary-to-UI split as the old reader:
             // the token is masked before anything is logged.
@@ -481,6 +509,9 @@ where
         })?;
         if read == 0 {
             return Ok(());
+        }
+        if used + read as u64 > limit {
+            return Err(SIZE_LIMIT_ERROR);
         }
         out.extend_from_slice(&scratch[..read]);
     }
@@ -631,6 +662,9 @@ mod tests {
             "http://[::1]:18787",
             "http://[::1]",
             "http://127.0.0.1",
+            "http://127.0.0.1:1",
+            "http://127.0.0.1:65535",
+            "http://localhost",
         ] {
             assert!(
                 is_loopback_http_endpoint(allowed),
@@ -645,6 +679,24 @@ mod tests {
             "http://localhost:",
             "http://127.0.0.1:80:80",
             "",
+            // Bare origins only: a path/query/fragment/userinfo suffix must
+            // not smuggle the request away from the validated authority.
+            "http://127.0.0.1:18787/path",
+            "http://127.0.0.1:18787?limit=1",
+            "http://127.0.0.1:18787#token=x",
+            "http://127.0.0.1/path",
+            "http://user@127.0.0.1:18787",
+            "http://127.0.0.1:18787\\path",
+            // Ports must be a strict decimal u16 in 1..=65535.
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:65536",
+            "http://127.0.0.1:99999",
+            "http://127.0.0.1:+18787",
+            "http://127.0.0.1:18787x",
+            "http://[::1]:0",
+            "http://[::1]:65536",
+            "http://[::1]extra",
+            "http://[::1",
         ] {
             assert!(
                 !is_loopback_http_endpoint(rejected),
@@ -840,6 +892,10 @@ mod tests {
     fn content_length_precheck_rejects_only_oversized_values() {
         assert!(content_length_exceeds_cap(Some("9000000")));
         assert!(content_length_exceeds_cap(Some(
+            &(MAX_SNAPSHOT_BYTES + 1).to_string()
+        )));
+        // Exactly at the cap is a legitimate full-size snapshot.
+        assert!(!content_length_exceeds_cap(Some(
             &MAX_SNAPSHOT_BYTES.to_string()
         )));
         for acceptable in [Some("140000"), Some("0"), Some("garbage"), Some("-1"), None] {
@@ -880,19 +936,31 @@ mod tests {
     }
 
     #[test]
-    fn body_reader_enforces_the_cap_with_the_original_boundary() {
+    fn body_reader_allows_exactly_the_cap_and_rejects_one_byte_over() {
         let exact = vec![1u8; 10];
         let mut at_cap = Vec::new();
-        let error = futures::executor::block_on(read_body_abortable(
+        futures::executor::block_on(read_body_abortable(
             exact.as_slice(),
             &mut at_cap,
             10,
             None,
             || false,
         ))
-        .expect_err("a body that reaches the cap must be rejected");
-        assert_eq!(error, SIZE_LIMIT_ERROR);
+        .expect("a body of exactly the cap must be accepted");
         assert_eq!(at_cap.len(), 10);
+
+        let over = vec![1u8; 11];
+        let mut over_cap = Vec::new();
+        let error = futures::executor::block_on(read_body_abortable(
+            over.as_slice(),
+            &mut over_cap,
+            10,
+            None,
+            || false,
+        ))
+        .expect_err("a body one byte over the cap must be rejected");
+        assert_eq!(error, SIZE_LIMIT_ERROR);
+        assert_eq!(over_cap.len(), 10);
 
         let small_bytes = vec![1u8, 2, 3];
         let mut small = Vec::new();
