@@ -31,4 +31,4 @@ rustix = { version = "1.1", features = ["process"] }
 # feature だけを有効化する。呼び出しは lib.rs の windows_process
 # モジュールに隔離する（unsafe の例外範囲。crate 全体は deny）。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
