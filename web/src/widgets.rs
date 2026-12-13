@@ -6,7 +6,8 @@
 
 use gpui::accesskit::Role;
 use gpui::{
-    Div, ElementId, FontWeight, IntoElement, SharedString, Stateful, div, prelude::*, px, rgb,
+    Bounds, Div, ElementId, FontWeight, IntoElement, SharedString, Stateful, canvas, div, fill,
+    point, prelude::*, px, rgb, size,
 };
 
 use crate::theme::*;
@@ -60,30 +61,52 @@ pub fn metric_bar(percent: f32, color: u32) -> Div {
         .child(div().h_full().flex_grow((100.0 - percent).max(0.5)))
 }
 
-/// A compact bar sparkline drawn with plain flex elements (no chart dependency).
+/// A compact bar sparkline painted in a single GPUI `canvas` element.
 ///
-/// The browser shell cannot use `gpui-kit`'s helpers because that crate pulls in
-/// `wasm_thread` (nightly-only on wasm), so this is a small local reimplementation
-/// of the native shell's widget.
+/// Painting all bars via `window.paint_quad` avoids allocating a flex `Div` per
+/// sample (up to 120 nodes per sparkline every frame) while keeping the exact
+/// bar proportions, spacing, corner radius and colour.
 pub fn sparkline(values: &[f32], max: f32, color: u32, height: f32) -> Div {
     let max = max.max(0.001);
-    let bars: Vec<Div> = values
+    let fractions: Vec<f32> = values
         .iter()
-        .map(|&value| {
-            let fraction = (value / max).clamp(0.0, 1.0);
-            div()
-                .flex_1()
-                .h(px((fraction * height).max(1.0)))
-                .rounded_sm()
-                .bg(rgb(color))
-        })
+        .map(|&value| (value / max).clamp(0.0, 1.0))
         .collect();
-    h_flex()
-        .items_end()
-        .gap(px(1.0))
-        .w_full()
-        .h(px(height))
-        .children(bars)
+    let paint_color = rgb(color);
+    div().w_full().h(px(height)).child(
+        canvas(
+            |_bounds, _window, _cx| (),
+            move |bounds, _prepaint, window, _cx| {
+                let count = fractions.len();
+                let total_width = f32::from(bounds.size.width);
+                let total_height = f32::from(bounds.size.height);
+                if count == 0 || total_width <= 0.0 || total_height <= 0.0 {
+                    return;
+                }
+                let gap = if count > 1 && total_width > (count as f32) * 2.0 {
+                    1.0_f32
+                } else {
+                    0.0_f32
+                };
+                let total_gap = gap * (count.saturating_sub(1) as f32);
+                let bar_width = ((total_width - total_gap) / count as f32).max(0.5);
+                let origin_x = f32::from(bounds.origin.x);
+                let origin_y = f32::from(bounds.origin.y);
+                let radius = px(2.0);
+                for (index, &fraction) in fractions.iter().enumerate() {
+                    let bar_height = (fraction * total_height).max(1.0).min(total_height);
+                    let x = origin_x + (index as f32) * (bar_width + gap);
+                    let y = origin_y + (total_height - bar_height);
+                    let bar_bounds = Bounds {
+                        origin: point(px(x), px(y)),
+                        size: size(px(bar_width), px(bar_height)),
+                    };
+                    window.paint_quad(fill(bar_bounds, paint_color).corner_radii(radius));
+                }
+            },
+        )
+        .size_full(),
+    )
 }
 
 // --------------------------------------------------- selected process sparkline (R1-I08)

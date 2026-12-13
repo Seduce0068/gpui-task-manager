@@ -471,6 +471,10 @@ impl TaskManagerApp {
     }
 
     fn handle_command(&mut self, command: Command, cx: &mut Context<Self>) {
+        // Suppress redundant repaints from periodic ticks while sampling is paused.
+        if matches!(command, Command::Tick) && self.dashboard.paused() {
+            return;
+        }
         // Only presentation preferences are persisted; sampling ticks and
         // process actions must not touch the disk.
         let persist = matches!(
@@ -707,6 +711,31 @@ impl TaskManagerApp {
             KeyAction::SelectRelative(delta) => {
                 self.handle_command(Command::SelectRelative(delta), cx);
             }
+            KeyAction::CollapseTreeNode if self.dashboard.tree_view() => {
+                if let Some(key) = self.dashboard.selected_key() {
+                    let has_children = self
+                        .dashboard
+                        .selected_visible_index()
+                        .and_then(|pos| self.dashboard.visible_has_children().get(pos).copied())
+                        .unwrap_or(false);
+                    if has_children && !self.dashboard.is_collapsed(key) {
+                        self.handle_command(Command::ToggleTreeNode(key), cx);
+                    }
+                }
+            }
+            KeyAction::ExpandTreeNode if self.dashboard.tree_view() => {
+                if let Some(key) = self.dashboard.selected_key() {
+                    let has_children = self
+                        .dashboard
+                        .selected_visible_index()
+                        .and_then(|pos| self.dashboard.visible_has_children().get(pos).copied())
+                        .unwrap_or(false);
+                    if has_children && self.dashboard.is_collapsed(key) {
+                        self.handle_command(Command::ToggleTreeNode(key), cx);
+                    }
+                }
+            }
+            KeyAction::CollapseTreeNode | KeyAction::ExpandTreeNode => {}
             KeyAction::TogglePaused => {
                 let paused = !self.dashboard.paused();
                 self.handle_command(Command::SetPaused(paused), cx);
@@ -1565,21 +1594,10 @@ impl TaskManagerApp {
         let collapsed = self.dashboard.is_collapsed(key);
         let user = self.display(&user);
         let command = self.display(&command);
-        let marker = if tree_view && has_children {
-            if collapsed {
-                "▸ "
-            } else {
-                "▾ "
-            }
-        } else if tree_view && depth > 0 {
-            "  "
+        let indent_px = if tree_view {
+            (depth as f32) * 14.0
         } else {
-            ""
-        };
-        let display_name = if depth == 0 {
-            format!("{marker}{name}")
-        } else {
-            format!("{}{}{}", "  ".repeat(depth.saturating_sub(1)), marker, name)
+            0.0
         };
 
         Some(
@@ -1598,12 +1616,7 @@ impl TaskManagerApp {
                 })
                 .on_click(cx.listener(move |this, _event, window, cx| {
                     this.focus_handle.focus(window, cx);
-                    if tree_view && has_children {
-                        this.handle_command(Command::Select(Some(key)), cx);
-                        this.handle_command(Command::ToggleTreeNode(key), cx);
-                    } else {
-                        this.handle_command(Command::Select(Some(key)), cx);
-                    }
+                    this.handle_command(Command::Select(Some(key)), cx);
                 }))
                 .child(
                     div()
@@ -1613,13 +1626,40 @@ impl TaskManagerApp {
                         .items_center()
                         .gap_2()
                         .overflow_hidden()
+                        .when(indent_px > 0.0, |this| this.pl(px(indent_px)))
                         .child(
                             div()
                                 .w(px(6.0))
                                 .h(px(6.0))
+                                .flex_shrink_0()
                                 .rounded_full()
                                 .bg(rgb(status_color(status))),
                         )
+                        .when(tree_view && has_children, |this| {
+                            this.child(
+                                div()
+                                    .id(("tree-toggle", index))
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().subtext,
+                                        palette().surface,
+                                    )))
+                                    .hover(|style| style.bg(rgb(palette().surface_hi)))
+                                    .on_click(cx.listener(move |this, _event, window, cx| {
+                                        this.focus_handle.focus(window, cx);
+                                        this.handle_command(Command::ToggleTreeNode(key), cx);
+                                        cx.stop_propagation();
+                                    }))
+                                    .child(if collapsed { "▸" } else { "▾" }),
+                            )
+                        })
                         .child(
                             div()
                                 .text_sm()
@@ -1630,7 +1670,7 @@ impl TaskManagerApp {
                                 }))
                                 .max_w(px(200.0))
                                 .truncate()
-                                .child(display_name),
+                                .child(name),
                         )
                         .child(
                             div()
@@ -2163,8 +2203,8 @@ impl TaskManagerApp {
                                 .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                                 .child(
                                     format!(
-                                        "{} Enter でキャンセル、Ctrl+Enter または「実行」ボタンで確定します。",
-                                        pending.confirmation_note
+                                        "{} Enter でキャンセル、Ctrl+Enter または「{}」ボタンで確定します。",
+                                        pending.confirmation_note, label
                                     ),
                                 ),
                         )
@@ -2211,6 +2251,7 @@ impl TaskManagerApp {
         }
         let shortcuts = [
             ("↑ / ↓", "行の選択"),
+            ("← / →", "ツリーノードの折りたたみ・展開"),
             ("PgUp / PgDn", "10 行移動"),
             ("Home / End", "先頭 / 末尾"),
             ("Space", "更新の一時停止・再開"),
@@ -2261,9 +2302,17 @@ impl TaskManagerApp {
                 .justify_center()
                 .bg(rgba(0x000000A6))
                 .occlude()
-                .on_click(cx.listener(|_this, _event, _window, _cx| {}))
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.show_help = false;
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }))
                 .child(
                     v_flex()
+                        .id("help-dialog")
+                        .on_click(cx.listener(|_this, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }))
                         .w(px(520.0))
                         .p_5()
                         .gap_3()
@@ -2542,6 +2591,10 @@ enum KeyAction {
     RequestTerminate,
     /// Arrow / Page / Home / End: move the selection by this many rows.
     SelectRelative(i32),
+    /// Left arrow: collapse the selected tree node when expanded.
+    CollapseTreeNode,
+    /// Right arrow: expand the selected tree node when collapsed.
+    ExpandTreeNode,
     TogglePaused,
     ToggleDetails,
     Refresh,
@@ -2596,6 +2649,8 @@ fn key_action(
         (true, "k") => Some(KeyAction::RequestTerminate),
         (false, "up") => Some(KeyAction::SelectRelative(-1)),
         (false, "down") => Some(KeyAction::SelectRelative(1)),
+        (false, "left") => Some(KeyAction::CollapseTreeNode),
+        (false, "right") => Some(KeyAction::ExpandTreeNode),
         (false, "pageup") => Some(KeyAction::SelectRelative(-10)),
         (false, "pagedown") => Some(KeyAction::SelectRelative(10)),
         (false, "home") => Some(KeyAction::SelectRelative(-1_000_000)),
@@ -2681,6 +2736,22 @@ mod tests {
         assert_eq!(dialog_command("space", plain()), None);
         assert_eq!(dialog_command("enter", ctrl()), Some(Command::ConfirmKill));
         assert_eq!(dialog_command("enter", cmd()), Some(Command::ConfirmKill));
+    }
+
+    #[test]
+    fn left_and_right_arrows_map_to_tree_collapse_and_expand() {
+        assert_eq!(
+            key_action("left", plain(), false, false),
+            Some(KeyAction::CollapseTreeNode)
+        );
+        assert_eq!(
+            key_action("right", plain(), false, false),
+            Some(KeyAction::ExpandTreeNode)
+        );
+        assert_eq!(key_action("left", plain(), true, false), None);
+        assert_eq!(key_action("right", plain(), true, false), None);
+        assert_eq!(key_action("left", plain(), false, true), None);
+        assert_eq!(key_action("right", plain(), false, true), None);
     }
 
     #[test]

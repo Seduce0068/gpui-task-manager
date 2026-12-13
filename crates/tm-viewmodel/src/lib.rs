@@ -622,16 +622,26 @@ impl Dashboard {
     }
 
     /// Interval the sampler should actually wait: the configured value raised
-    /// to the snapshot's adaptive floor, when one is available (R1-I11).
+    /// to the snapshot's adaptive floor and the window visibility floor (R1-I11).
     ///
-    /// Before the first snapshot (or with a legacy wire snapshot whose
-    /// `sampling` field defaults to zero) this is exactly `interval()`, so the
-    /// existing startup cadence is unchanged.
+    /// While `window_visibility` is [`WindowVisibility::Hidden`], the interval
+    /// is raised to at least [`tm_core::BACKGROUND_INTERVAL_MS`] even before a
+    /// new probe snapshot arrives (and on browser shells that have no local
+    /// probe). While visible and before the first snapshot (or with a legacy
+    /// wire snapshot whose `sampling` field defaults to zero), this is exactly
+    /// `interval()`.
     pub fn effective_interval(&self) -> Duration {
-        self.snapshot
+        let base = self
+            .snapshot
             .as_ref()
             .map(|snapshot| snapshot.sampling.effective_interval(self.interval))
-            .unwrap_or(self.interval)
+            .unwrap_or(self.interval);
+        match self.window_visibility {
+            WindowVisibility::Visible => base,
+            WindowVisibility::Hidden => {
+                base.max(Duration::from_millis(tm_core::BACKGROUND_INTERVAL_MS))
+            }
+        }
     }
 
     /// Power state of the latest snapshot, if one has been ingested.
@@ -1592,6 +1602,34 @@ mod tests {
         // A deliberately slower user setting is always respected.
         dashboard.apply(Command::SetInterval(Duration::from_secs(10)));
         assert_eq!(dashboard.effective_interval(), MAX_REFRESH_INTERVAL);
+
+        // Hiding the window immediately enforces the background interval floor,
+        // while still respecting a slower user setting and restoring on Visible.
+        dashboard.apply(Command::SetInterval(Duration::from_millis(500)));
+        dashboard.ingest(demo_snapshot(2));
+        assert_eq!(dashboard.effective_interval(), Duration::from_millis(500));
+        dashboard.apply(Command::SetWindowVisibility(WindowVisibility::Hidden));
+        assert_eq!(
+            dashboard.effective_interval(),
+            Duration::from_millis(tm_core::BACKGROUND_INTERVAL_MS)
+        );
+        dashboard.apply(Command::SetInterval(Duration::from_secs(10)));
+        assert_eq!(dashboard.effective_interval(), MAX_REFRESH_INTERVAL);
+        dashboard.apply(Command::SetInterval(Duration::from_millis(500)));
+        dashboard.apply(Command::SetWindowVisibility(WindowVisibility::Visible));
+        assert_eq!(dashboard.effective_interval(), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn effective_interval_matches_all_ui_presets_when_visible_on_ac() {
+        let mut dashboard = dashboard();
+        dashboard.ingest(demo_snapshot(0));
+        for millis in [500u64, 1_000, 2_000, 5_000] {
+            let expected = Duration::from_millis(millis);
+            dashboard.apply(Command::SetInterval(expected));
+            assert_eq!(dashboard.interval(), expected);
+            assert_eq!(dashboard.effective_interval(), expected);
+        }
     }
 
     #[test]

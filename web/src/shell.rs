@@ -72,6 +72,9 @@ const COL_USER: f32 = 96.0;
 const COL_STATUS: f32 = 74.0;
 const COL_THREADS: f32 = 64.0;
 const DETAILS_WIDTH: f32 = 320.0;
+const ROW_MENU_WIDTH: f32 = 220.0;
+const ROW_MENU_HEIGHT: f32 = 116.0;
+const ROW_MENU_MARGIN: f32 = 8.0;
 /// 絞り込み欄の固定幅。CDP 検証のフォールバック座標（ROOT_PAD + 170）が
 /// この中に収まる前提なので、プリセット行を追加しても変更しない。
 const FILTER_BOX_WIDTH: f32 = 340.0;
@@ -170,10 +173,12 @@ impl MenuProof {
 /// Only the numeric process identity is kept. Any text shown in the menu is
 /// either fixed UI copy or the PID itself; agent-supplied strings are never
 /// stored here or mirrored into the DOM proof.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct RowMenu {
     key: ProcessKey,
     index: usize,
+    x: f32,
+    y: f32,
 }
 
 /// How the shell gets its data.
@@ -231,6 +236,10 @@ enum WebKeyAction {
     Enter,
     /// Arrow / Page / Home / End: move the selection by this many rows.
     SelectRelative(i32),
+    /// Left arrow: collapse the selected tree node when expanded.
+    CollapseTreeNode,
+    /// Right arrow: expand the selected tree node when collapsed.
+    ExpandTreeNode,
 }
 
 /// Resolves a browser key press (already lower-cased) to a shell action.
@@ -247,6 +256,8 @@ fn web_key_action(key: &str, composing: bool) -> Option<WebKeyAction> {
         "enter" => Some(WebKeyAction::Enter),
         "up" => Some(WebKeyAction::SelectRelative(-1)),
         "down" => Some(WebKeyAction::SelectRelative(1)),
+        "left" => Some(WebKeyAction::CollapseTreeNode),
+        "right" => Some(WebKeyAction::ExpandTreeNode),
         "pageup" => Some(WebKeyAction::SelectRelative(-10)),
         "pagedown" => Some(WebKeyAction::SelectRelative(10)),
         "home" => Some(WebKeyAction::SelectRelative(-1_000_000)),
@@ -333,6 +344,10 @@ impl TaskManagerApp {
     /// exhaustive match makes a future effect impossible to drop silently
     /// (R2-C01). The equality guard keeps a redundant observer event from
     /// forcing an extra frame.
+    fn is_window_visible(&self) -> bool {
+        should_notify_for_visibility(self.dashboard.window_visibility())
+    }
+
     pub fn apply_window_visibility(
         &mut self,
         visibility: WindowVisibility,
@@ -350,7 +365,10 @@ impl TaskManagerApp {
                 Effect::Signal { .. } => {}
             }
         }
-        cx.notify();
+        if should_notify_for_visibility(visibility) {
+            self.sync_proof_dom();
+            cx.notify();
+        }
     }
 
     /// Starts the sampling loop at the currently configured interval.
@@ -375,7 +393,7 @@ impl TaskManagerApp {
                 // them every cycle so the *same* client (and its single
                 // in-flight fetch) picks up the new settings (R3-S04).
                 let alive = this.update(cx, |app, cx| {
-                    if app.refresh_agent_config() {
+                    if app.refresh_agent_config() && app.is_window_visible() {
                         cx.notify();
                     }
                 });
@@ -392,7 +410,9 @@ impl TaskManagerApp {
                         // become valid again until the user re-enters it.
                         let outcome = this.update(cx, |app, cx| {
                             app.handle_live_result(result);
-                            cx.notify();
+                            if app.is_window_visible() {
+                                cx.notify();
+                            }
                             app.reconnect_required
                         });
                         match outcome {
@@ -413,7 +433,9 @@ impl TaskManagerApp {
                     None => {
                         let alive = this.update(cx, |app, cx| {
                             app.ingest_demo();
-                            cx.notify();
+                            if app.is_window_visible() {
+                                cx.notify();
+                            }
                         });
                         if alive.is_err() {
                             break;
@@ -719,6 +741,37 @@ impl TaskManagerApp {
                 self.handle_command(Command::SelectRelative(delta), cx);
                 cx.stop_propagation();
             }
+            Some(WebKeyAction::CollapseTreeNode)
+                if self.filter_input.text().is_empty() && self.dashboard.tree_view() =>
+            {
+                if let Some(key) = self.dashboard.selected_key() {
+                    let has_children = self
+                        .dashboard
+                        .selected_visible_index()
+                        .and_then(|pos| self.dashboard.visible_has_children().get(pos).copied())
+                        .unwrap_or(false);
+                    if has_children && !self.dashboard.is_collapsed(key) {
+                        self.handle_command(Command::ToggleTreeNode(key), cx);
+                    }
+                }
+                cx.stop_propagation();
+            }
+            Some(WebKeyAction::ExpandTreeNode)
+                if self.filter_input.text().is_empty() && self.dashboard.tree_view() =>
+            {
+                if let Some(key) = self.dashboard.selected_key() {
+                    let has_children = self
+                        .dashboard
+                        .selected_visible_index()
+                        .and_then(|pos| self.dashboard.visible_has_children().get(pos).copied())
+                        .unwrap_or(false);
+                    if has_children && self.dashboard.is_collapsed(key) {
+                        self.handle_command(Command::ToggleTreeNode(key), cx);
+                    }
+                }
+                cx.stop_propagation();
+            }
+            Some(WebKeyAction::CollapseTreeNode | WebKeyAction::ExpandTreeNode) => {}
             None => {}
         }
     }
@@ -739,69 +792,97 @@ impl TaskManagerApp {
         self.handle_command(Command::ApplyFilterPreset(id), cx);
     }
 
-    /// 行メニューを開く。PID と行番号以外の情報は保持しない（R1-I19）。
-    fn open_row_menu(&mut self, key: ProcessKey, index: usize, cx: &mut Context<Self>) {
-        self.row_menu = Some(RowMenu { key, index });
+    /// 行メニューを開く。PID と行番号・表示座標以外の情報は保持しない（R1-I19）。
+    fn open_row_menu(
+        &mut self,
+        key: ProcessKey,
+        index: usize,
+        x: f32,
+        y: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.row_menu = Some(RowMenu { key, index, x, y });
         self.menu_proof = MenuProof::Open;
         self.sync_proof_dom();
         cx.notify();
     }
 
-    /// 行コンテキストメニュー。絶対配置のため既存レイアウト座標を変更しない。
+    /// 行コンテキストメニュー。ポインタ座標ベースで配置し、背景クリックで閉じる。
     fn row_context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.row_menu?;
         let pid = menu.key.pid;
         Some(
             div()
-                .id("row-context-menu")
-                .role(Role::Menu)
-                .aria_label(format!("行 {} (PID {}) のメニュー", menu.index + 1, pid))
+                .id("row-context-menu-backdrop")
                 .absolute()
                 .top_0()
                 .left_0()
-                .mt(px(160.0))
-                .ml(px(20.0))
-                .w(px(220.0))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(palette().surface))
-                .bg(rgb(palette().mantle))
-                .child(self.menu_item(
-                    "menu-select",
-                    "行を選択",
-                    "行を選択".to_string(),
-                    move |this, cx| this.handle_command(Command::Select(Some(menu.key)), cx),
-                    cx,
-                ))
-                .child(self.menu_item(
-                    "menu-copy-pid",
-                    "PID をコピー",
-                    format!("PID {pid} をコピー"),
-                    move |this, cx| {
-                        this.row_menu = None;
-                        this.menu_proof = MenuProof::CopyPid;
-                        this.dashboard.set_status(row_menu_pid_status(pid), false);
-                        this.sync_proof_dom();
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(self.menu_item(
-                    "menu-close",
-                    "閉じる",
-                    "メニューを閉じる".to_string(),
-                    move |this, cx| {
-                        this.row_menu = None;
-                        this.menu_proof = MenuProof::None;
-                        this.sync_proof_dom();
-                        cx.notify();
-                    },
-                    cx,
-                ))
+                .size_full()
+                .occlude()
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.row_menu = None;
+                    this.menu_proof = MenuProof::None;
+                    this.sync_proof_dom();
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("row-context-menu")
+                        .role(Role::Menu)
+                        .aria_label(format!("行 {} (PID {}) のメニュー", menu.index + 1, pid))
+                        .absolute()
+                        .top(px(menu.y))
+                        .left(px(menu.x))
+                        .w(px(ROW_MENU_WIDTH))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette().surface))
+                        .bg(rgb(palette().mantle))
+                        .on_click(cx.listener(|_this, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }))
+                        .child(self.menu_item(
+                            "menu-select",
+                            "行を選択",
+                            "行を選択".to_string(),
+                            move |this, cx| {
+                                this.handle_command(Command::Select(Some(menu.key)), cx);
+                            },
+                            cx,
+                        ))
+                        .child(self.menu_item(
+                            "menu-copy-pid",
+                            "PID をコピー",
+                            format!("PID {pid} をコピー"),
+                            move |this, cx| {
+                                this.row_menu = None;
+                                this.menu_proof = MenuProof::CopyPid;
+                                let copied = copy_to_clipboard(&pid.to_string());
+                                this.dashboard
+                                    .set_status(row_menu_pid_status(pid, copied), false);
+                                this.sync_proof_dom();
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .child(self.menu_item(
+                            "menu-close",
+                            "閉じる",
+                            "メニューを閉じる".to_string(),
+                            move |this, cx| {
+                                this.row_menu = None;
+                                this.menu_proof = MenuProof::None;
+                                this.sync_proof_dom();
+                                cx.notify();
+                            },
+                            cx,
+                        )),
+                )
                 .into_any_element(),
         )
     }
@@ -1907,17 +1988,10 @@ impl TaskManagerApp {
         };
         let tree_view = self.dashboard.tree_view();
         let collapsed = self.dashboard.is_collapsed(key);
-        let marker = if tree_view && has_children {
-            if collapsed { "▸ " } else { "▾ " }
-        } else if tree_view && depth > 0 {
-            "  "
+        let indent_px = if tree_view {
+            (depth as f32) * 14.0
         } else {
-            ""
-        };
-        let display_name = if depth == 0 {
-            format!("{marker}{name}")
-        } else {
-            format!("{}{}{}", "  ".repeat(depth.saturating_sub(1)), marker, name)
+            0.0
         };
 
         let row_a11y_label = a11y_row_label(&name, status, cpu, memory, pid, selected);
@@ -1943,18 +2017,20 @@ impl TaskManagerApp {
                 .hover(|style| style.bg(rgb(palette().mantle)))
                 .on_click(cx.listener(move |this, _event, window, cx| {
                     this.focus_handle.focus(window, cx);
-                    if tree_view && has_children {
-                        this.handle_command(Command::Select(Some(key)), cx);
-                        this.handle_command(Command::ToggleTreeNode(key), cx);
-                    } else {
-                        this.handle_command(Command::Select(Some(key)), cx);
-                    }
+                    this.handle_command(Command::Select(Some(key)), cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, _event, window, cx| {
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                         this.focus_handle.focus(window, cx);
-                        this.open_row_menu(key, index, cx);
+                        let viewport = window.viewport_size();
+                        let (x, y) = clamp_row_menu_position(
+                            f32::from(event.position.x),
+                            f32::from(event.position.y),
+                            f32::from(viewport.width),
+                            f32::from(viewport.height),
+                        );
+                        this.open_row_menu(key, index, x, y, cx);
                     }),
                 )
                 .child(
@@ -1965,6 +2041,7 @@ impl TaskManagerApp {
                         .items_center()
                         .gap_2()
                         .overflow_hidden()
+                        .when(indent_px > 0.0, |this| this.pl(px(indent_px)))
                         .child(
                             div()
                                 .w(px(6.0))
@@ -1973,6 +2050,37 @@ impl TaskManagerApp {
                                 .rounded_full()
                                 .bg(rgb(status_color(status))),
                         )
+                        .when(tree_view && has_children, |this| {
+                            this.child(
+                                div()
+                                    .id(("tree-toggle", index))
+                                    .role(Role::Button)
+                                    .aria_label(if collapsed {
+                                        "子プロセスを展開"
+                                    } else {
+                                        "子プロセスを折りたたむ"
+                                    })
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().subtext,
+                                        palette().surface,
+                                    )))
+                                    .hover(|style| style.bg(rgb(palette().surface_hi)))
+                                    .on_click(cx.listener(move |this, _event, window, cx| {
+                                        this.focus_handle.focus(window, cx);
+                                        this.handle_command(Command::ToggleTreeNode(key), cx);
+                                        cx.stop_propagation();
+                                    }))
+                                    .child(if collapsed { "▸" } else { "▾" }),
+                            )
+                        })
                         .child(
                             div()
                                 .min_w_0()
@@ -1983,7 +2091,7 @@ impl TaskManagerApp {
                                     on_fill_text_color(palette().subtext, palette().surface)
                                 }))
                                 .truncate()
-                                .child(display_name),
+                                .child(name),
                         ),
                 )
                 .child(
@@ -2416,6 +2524,9 @@ impl TaskManagerApp {
     /// the GPUI canvas.
     #[cfg(target_family = "wasm")]
     fn sync_proof_dom(&self) {
+        if !self.is_window_visible() {
+            return;
+        }
         let Some(window) = web_sys::window() else {
             return;
         };
@@ -2991,11 +3102,64 @@ fn proof_with_sampling(
     )
 }
 
-/// Status announced after the row menu's PID action. No clipboard write is
-/// attempted in the browser (read-only shell); the numeric PID is the only
-/// agent-derived value and it cannot carry separators or control characters.
-fn row_menu_pid_status(pid: u32) -> String {
-    format!("PID {pid} を選択しました（ブラウザ版はクリップボードへ書き込みません）")
+/// Whether UI repaints and DOM proof updates should run for `visibility`.
+fn should_notify_for_visibility(visibility: WindowVisibility) -> bool {
+    visibility == WindowVisibility::Visible
+}
+
+/// Clamps the row context menu's top-left anchor inside the viewport bounds.
+fn clamp_row_menu_position(
+    pointer_x: f32,
+    pointer_y: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> (f32, f32) {
+    let max_x = (viewport_w - ROW_MENU_WIDTH - ROW_MENU_MARGIN).max(ROW_MENU_MARGIN);
+    let max_y = (viewport_h - ROW_MENU_HEIGHT - ROW_MENU_MARGIN).max(ROW_MENU_MARGIN);
+    (
+        pointer_x.clamp(ROW_MENU_MARGIN, max_x),
+        pointer_y.clamp(ROW_MENU_MARGIN, max_y),
+    )
+}
+
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen(inline_js = r#"
+export function tmCopyToClipboard(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).catch(() => {});
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = "tmCopyToClipboard")]
+    fn tm_copy_to_clipboard(text: &str) -> bool;
+}
+
+/// Attempts to copy text via the browser Clipboard API.
+#[cfg(target_family = "wasm")]
+fn copy_to_clipboard(text: &str) -> bool {
+    tm_copy_to_clipboard(text)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn copy_to_clipboard(_text: &str) -> bool {
+    false
+}
+
+/// Status announced after the row menu's PID copy action.
+///
+/// The numeric PID is the only agent-derived value and it cannot carry
+/// separators or control characters.
+fn row_menu_pid_status(pid: u32, copied: bool) -> String {
+    if copied {
+        format!("PID {pid} をクリップボードへコピーしました")
+    } else {
+        format!("PID {pid} を選択しました（クリップボードへコピーできませんでした）")
+    }
 }
 
 /// First-run connection checklist shown in demo mode (R1-I16).
@@ -3835,13 +3999,56 @@ mod tests {
 
     #[test]
     fn row_menu_status_is_redaction_and_dom_safe() {
-        let status = row_menu_pid_status(4242);
-        assert!(status.contains("4242"));
-        // Numeric PID only: no path, separator, token or agent-supplied text.
-        assert!(!status.contains(';'));
-        assert!(!status.contains('\n'));
-        assert!(!status.contains('/'));
-        assert!(!status.contains("token"));
+        for copied in [true, false] {
+            let status = row_menu_pid_status(4242, copied);
+            assert!(status.contains("4242"));
+            // Numeric PID only: no path, separator, token or agent-supplied text.
+            assert!(!status.contains(';'));
+            assert!(!status.contains('\n'));
+            assert!(!status.contains('/'));
+            assert!(!status.contains("token"));
+        }
+        assert!(row_menu_pid_status(4242, true).contains("コピーしました"));
+        assert!(row_menu_pid_status(4242, false).contains("コピーできませんでした"));
+    }
+
+    #[test]
+    fn row_menu_position_clamps_to_viewport_edges() {
+        assert_eq!(
+            clamp_row_menu_position(120.0, 200.0, 1280.0, 800.0),
+            (120.0, 200.0)
+        );
+        assert_eq!(
+            clamp_row_menu_position(0.0, 0.0, 1280.0, 800.0),
+            (ROW_MENU_MARGIN, ROW_MENU_MARGIN)
+        );
+        assert_eq!(
+            clamp_row_menu_position(1270.0, 790.0, 1280.0, 800.0),
+            (
+                1280.0 - ROW_MENU_WIDTH - ROW_MENU_MARGIN,
+                800.0 - ROW_MENU_HEIGHT - ROW_MENU_MARGIN
+            )
+        );
+    }
+
+    #[test]
+    fn hidden_visibility_suppresses_web_notifications() {
+        assert!(should_notify_for_visibility(WindowVisibility::Visible));
+        assert!(!should_notify_for_visibility(WindowVisibility::Hidden));
+    }
+
+    #[test]
+    fn web_key_action_maps_left_and_right_for_tree_nodes() {
+        assert_eq!(
+            web_key_action("left", false),
+            Some(WebKeyAction::CollapseTreeNode)
+        );
+        assert_eq!(
+            web_key_action("right", false),
+            Some(WebKeyAction::ExpandTreeNode)
+        );
+        assert_eq!(web_key_action("left", true), None);
+        assert_eq!(web_key_action("right", true), None);
     }
 
     #[test]
