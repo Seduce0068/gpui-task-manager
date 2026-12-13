@@ -826,7 +826,7 @@ version = "1.12.3"
 criteria = "baseline-unreviewed"
 
 [[exemptions.indexmap]]
-version = "2.14.2"
+version = "2.15.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.inout]]
@@ -1638,7 +1638,7 @@ version = "0.3.7"
 criteria = "baseline-unreviewed"
 
 [[exemptions.socket2]]
-version = "0.6.6"
+version = "0.6.7"
 criteria = "baseline-unreviewed"
 
 [[exemptions.spin]]
@@ -1766,7 +1766,7 @@ version = "1.13.3"
 criteria = "baseline-unreviewed"
 
 [[exemptions.tokio]]
-version = "1.54.1"
+version = "1.54.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.toml]]
@@ -2310,8 +2310,12 @@ criteria = "baseline-unreviewed"
 version = "1.0.23"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zocket]]
+version = "0.2.1"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zruntime]]
-version = "0.2.4"
+version = "0.2.5"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zune-core]]
