@@ -780,8 +780,7 @@ impl TaskManagerApp {
         }
     }
 
-    fn top_bar(&mut self, cx: &mut Context<Self>) -> Div {
-        let summary = self.summary();
+    fn top_bar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Div {
         let paused = summary.paused;
         let pause_label = if paused { "再開" } else { "一時停止" };
         let pause_color = if paused {
@@ -877,8 +876,7 @@ impl TaskManagerApp {
             )
     }
 
-    fn overview(&self) -> Div {
-        let summary = self.summary();
+    fn overview(&self, summary: &Summary) -> Div {
         let max_rate = summary
             .rx_history
             .iter()
@@ -1126,8 +1124,7 @@ impl TaskManagerApp {
         ])
     }
 
-    fn toolbar(&mut self, cx: &mut Context<Self>) -> Div {
-        let summary = self.summary();
+    fn toolbar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Div {
         let editing = self.filter_editing;
         let sort = self.dashboard.sort_spec();
         let active_interval = self.dashboard.interval();
@@ -1916,8 +1913,7 @@ impl TaskManagerApp {
             .children(details)
     }
 
-    fn status_bar(&self) -> Div {
-        let summary = self.summary();
+    fn status_bar(&self, summary: &Summary) -> Div {
         let platform = self.dashboard.platform_info().label();
         let status = self.dashboard.status().cloned();
         let left = h_flex()
@@ -2333,11 +2329,12 @@ impl EntityInputHandler for TaskManagerApp {
 
 impl Render for TaskManagerApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let top = self.top_bar(cx);
-        let overview = self.overview();
-        let toolbar = self.toolbar(cx);
+        let summary = self.summary();
+        let top = self.top_bar(&summary, cx);
+        let overview = self.overview(&summary);
+        let toolbar = self.toolbar(&summary, cx);
         let main = self.main_area(cx);
-        let status = self.status_bar();
+        let status = self.status_bar(&summary);
         let dialog = self.kill_dialog(cx);
         let help = self.help_overlay(cx);
 
