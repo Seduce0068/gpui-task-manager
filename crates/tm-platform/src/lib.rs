@@ -235,6 +235,14 @@ impl<T> RetryableCollector<T> {
     }
 }
 
+/// Interval for refreshing slow-changing platform metadata (disks, users,
+/// power state, and per-process cgroups).
+///
+/// The first sample always refreshes immediately; subsequent samples reuse the
+/// cached values until this interval elapses, avoiding per-second `/proc` and
+/// `/sys` scans across every process.
+const SLOW_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
 /// Native [`SystemProbe`] backed by `sysinfo` and `rustix`.
 ///
 /// The probe keeps one `sysinfo::System` alive across samples: `sysinfo` derives
@@ -247,6 +255,7 @@ pub struct NativeProbe {
     networks: RetryableCollector<Networks>,
     disks: RetryableCollector<Disks>,
     users: RetryableCollector<Users>,
+    components: RetryableCollector<Components>,
     /// Window visibility reported by the shell; used for the sampling plan
     /// embedded in each snapshot (R2-PLATFORM-02).
     window_visibility: WindowVisibility,
@@ -260,6 +269,10 @@ pub struct NativeProbe {
     /// When the previous sample was taken, used to turn CPU-time deltas into
     /// percentages.
     last_sample_at: Option<Instant>,
+    /// When slow-changing metadata (disks, users, power, cgroups) was last refreshed.
+    last_slow_refresh_at: Option<Instant>,
+    cached_power: Option<PowerSnapshot>,
+    cached_cgroups: Option<Vec<CgroupGroup>>,
 }
 
 impl NativeProbe {
@@ -311,6 +324,10 @@ impl NativeProbe {
             ),
             disks: RetryableCollector::from_option(Disks::new_with_refreshed_list().ok(), now),
             users: RetryableCollector::from_option(Users::new_with_refreshed_list().ok(), now),
+            components: RetryableCollector::from_option(
+                Components::new_with_refreshed_list().ok(),
+                now,
+            ),
             window_visibility: WindowVisibility::Visible,
             hostname,
             os_name,
@@ -318,6 +335,9 @@ impl NativeProbe {
             os_label,
             previous_cpu_ms: HashMap::new(),
             last_sample_at: None,
+            last_slow_refresh_at: None,
+            cached_power: None,
+            cached_cgroups: None,
         })
     }
 
@@ -336,7 +356,7 @@ impl NativeProbe {
             .map(|last| now.duration_since(last).as_millis())
             .map(|millis| u64::try_from(millis).unwrap_or(u64::MAX))
             .unwrap_or(0);
-        self.refresh();
+        self.refresh(now);
         let (snapshot, next_cpu_ms) = self.build_snapshot(elapsed_ms);
         self.previous_cpu_ms = next_cpu_ms;
         self.last_sample_at = Some(now);
@@ -353,7 +373,12 @@ impl NativeProbe {
     /// `sysinfo::MINIMUM_CPU_UPDATE_INTERVAL` makes the delta collapse and the
     /// value saturate at `cores * 100`. See `sample_native` for the
     /// accumulated-CPU-time based calculation instead.
-    fn refresh(&mut self) {
+    fn should_refresh_slow(&self, now: Instant) -> bool {
+        self.last_slow_refresh_at
+            .is_none_or(|last| now.duration_since(last) >= SLOW_REFRESH_INTERVAL)
+    }
+
+    fn refresh(&mut self, now: Instant) {
         self.system
             .refresh_cpu_specifics(CpuRefreshKind::everything());
         self.system
@@ -371,27 +396,50 @@ impl NativeProbe {
         refresh_thread_counts(&mut self.system);
         // Optional collectors are rebuilt on a backoff after a failure so a
         // transient startup error cannot disable a section forever (R2-PLATFORM-01).
-        let now = Instant::now();
         if let Some(networks) = self.networks.as_mut() {
             networks.refresh(true);
         } else {
             self.networks
                 .retry_if_due(now, || Networks::new_with_refreshed_list().ok());
         }
+        // Keep the sensor list persistent and only update readings in place
+        // instead of re-enumerating hwmon/sysfs every sample.
+        if let Some(components) = self.components.as_mut() {
+            components.refresh(false);
+        } else {
+            self.components
+                .retry_if_due(now, || Components::new_with_refreshed_list().ok());
+        }
+
+        let refresh_slow = self.should_refresh_slow(now);
         if let Some(disks) = self.disks.as_mut() {
-            disks.refresh(true);
+            if refresh_slow {
+                disks.refresh(true);
+            }
         } else {
             self.disks
                 .retry_if_due(now, || Disks::new_with_refreshed_list().ok());
         }
         // The uid -> name mapping is not static: users and groups can be added
         // or renamed while the app runs. `Users` was only populated once in
-        // `new()`, so without this refresh the user column goes stale (R2X-P7).
+        // `new()`, so periodic refreshes keep the user column current (R2X-P7)
+        // without re-reading `/etc/passwd` every second.
         if let Some(users) = self.users.as_mut() {
-            users.refresh();
+            if refresh_slow {
+                users.refresh();
+            }
         } else {
             self.users
                 .retry_if_due(now, || Users::new_with_refreshed_list().ok());
+        }
+        if refresh_slow {
+            // One power read feeds both the snapshot and its sampling plan:
+            // two sysfs reads could straddle a state change and disagree.
+            self.cached_power = Some(platform_power_snapshot());
+            // Membership collection only reads /proc: no sysinfo refresh, so
+            // the one-row-per-process and threads contracts stay intact.
+            self.cached_cgroups = Some(group_by_cgroup(&platform_cgroup_memberships(&self.system)));
+            self.last_slow_refresh_at = Some(now);
         }
     }
 
@@ -399,12 +447,17 @@ impl NativeProbe {
     /// sample.
     fn build_snapshot(&self, elapsed_ms: u64) -> (SystemSnapshot, HashMap<ProcessKey, u64>) {
         let (processes, next_cpu_ms) = self.process_snapshots(elapsed_ms);
-        // One power read feeds both the snapshot and its sampling plan: two
-        // sysfs reads could straddle a state change and disagree.
-        let power = self.power_snapshot();
+        let power = self
+            .cached_power
+            .clone()
+            .unwrap_or_else(|| self.power_snapshot());
         // The shell reports its window state; a hidden window must be able to
         // select the background plan on the production path (R2-PLATFORM-02).
         let sampling = recommended_sampling_plan(&power, self.window_visibility);
+        let cgroups = self
+            .cached_cgroups
+            .clone()
+            .unwrap_or_else(|| self.cgroup_groups());
         let snapshot = SystemSnapshot {
             sampled_at: now_millis(),
             hostname: self.hostname.clone(),
@@ -418,16 +471,14 @@ impl NativeProbe {
             components: self.component_snapshots(),
             power,
             sampling,
-            // Membership collection only reads /proc: no sysinfo refresh, so
-            // the one-row-per-process and threads contracts stay intact.
-            cgroups: group_by_cgroup(&self.cgroup_memberships()),
+            cgroups,
             self_pid: Some(std::process::id()),
         };
         (snapshot, next_cpu_ms)
     }
 
     fn component_snapshots(&self) -> Vec<ComponentSnapshot> {
-        let Ok(components) = Components::new_with_refreshed_list() else {
+        let Some(components) = self.components.as_ref() else {
             return Vec::new();
         };
         components
@@ -2433,5 +2484,37 @@ mod tests {
                 "every grouped member must come from a collected membership"
             );
         }
+    }
+
+    #[test]
+    fn slow_refresh_populates_on_first_sample_and_throttles_until_interval() {
+        let mut probe = NativeProbe::new().expect("native probe");
+        assert!(probe.last_slow_refresh_at.is_none());
+        assert!(probe.should_refresh_slow(Instant::now()));
+
+        // First sample must always populate cached slow-changing metadata.
+        let _ = probe.sample_native().expect("first sample");
+        let first_refresh = probe
+            .last_slow_refresh_at
+            .expect("first sample must record slow refresh timestamp");
+        assert!(probe.cached_power.is_some());
+        assert!(probe.cached_cgroups.is_some());
+
+        // Immediate follow-up sample stays within SLOW_REFRESH_INTERVAL and
+        // reuses the cached metadata instead of rescanning /proc and /sys.
+        let _ = probe.sample_native().expect("second sample");
+        assert_eq!(probe.last_slow_refresh_at, Some(first_refresh));
+
+        // Once SLOW_REFRESH_INTERVAL has elapsed, the next sample refreshes.
+        let expired = Instant::now() - SLOW_REFRESH_INTERVAL - Duration::from_secs(1);
+        probe.last_slow_refresh_at = Some(expired);
+        assert!(probe.should_refresh_slow(Instant::now()));
+        let _ = probe.sample_native().expect("third sample");
+        assert!(
+            probe
+                .last_slow_refresh_at
+                .is_some_and(|refreshed| refreshed > expired),
+            "slow metadata must refresh after SLOW_REFRESH_INTERVAL"
+        );
     }
 }
