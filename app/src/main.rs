@@ -1048,12 +1048,17 @@ mod tests {
             .split("/// Parsed GUI flags")
             .next()
             .expect("main slice must end");
+        let code_lines: String = main_body
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(
-            main_body.contains("NativeProbe::preflight"),
+            code_lines.contains("NativeProbe::preflight"),
             "GUI preflight must use lightweight NativeProbe::preflight"
         );
         assert!(
-            !main_body.contains(concat!("NativeProbe::", "new")),
+            !code_lines.contains(concat!("NativeProbe::", "new")),
             "GUI startup must not construct and discard a full NativeProbe before TaskManagerApp::new"
         );
     }
