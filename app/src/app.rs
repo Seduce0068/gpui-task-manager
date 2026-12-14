@@ -856,7 +856,7 @@ impl TaskManagerApp {
         cached_summary(&mut self.summary_cache, &self.dashboard, self.redact)
     }
 
-    fn top_bar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Div {
+    fn top_bar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Stateful<Div> {
         let paused = summary.paused;
         let pause_label = if paused { "再開" } else { "一時停止" };
         let pause_color = if paused {
@@ -865,6 +865,9 @@ impl TaskManagerApp {
             palette().blue
         };
         h_flex()
+            .id("top-bar")
+            .role(Role::Banner)
+            .aria_label("システム概要バー")
             .flex_wrap()
             .items_center()
             .justify_between()
@@ -1281,7 +1284,7 @@ impl TaskManagerApp {
         summary: &Summary,
         layout: ResponsiveLayout,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let editing = self.filter_editing;
         let sort = self.dashboard.sort_spec();
         let active_interval = self.dashboard.interval();
@@ -1329,6 +1332,9 @@ impl TaskManagerApp {
 
         let filter_box = div()
             .id("filter-box")
+            .role(Role::SearchInput)
+            .aria_label("プロセスフィルター")
+            .aria_keyshortcuts("Control+F")
             .relative()
             .flex()
             .items_center()
@@ -1432,6 +1438,9 @@ impl TaskManagerApp {
         }
 
         h_flex()
+            .id("toolbar")
+            .role(Role::Toolbar)
+            .aria_label("フィルターと操作")
             .flex_wrap()
             .items_center()
             .gap_3()
@@ -1802,7 +1811,7 @@ impl TaskManagerApp {
         )
     }
 
-    fn details_panel(&mut self, layout: ResponsiveLayout, cx: &mut Context<Self>) -> Div {
+    fn details_panel(&mut self, layout: ResponsiveLayout, cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = self.dashboard.selected_process().cloned();
         let platform = self.dashboard.platform_info();
         let supports_control = platform.supports_process_control;
@@ -2060,6 +2069,9 @@ impl TaskManagerApp {
             }
         }
         v_flex()
+            .id("details-panel")
+            .role(Role::Region)
+            .aria_label("プロセス詳細")
             .w(px(layout.details_width))
             .flex_shrink_0()
             .h_full()
@@ -2098,6 +2110,10 @@ impl TaskManagerApp {
             .items_start()
             .child(
                 v_flex()
+                    .id("process-table-region")
+                    .role(Role::Table)
+                    .aria_label("プロセス一覧")
+                    .aria_row_count(self.dashboard.visible_count())
                     .flex_1()
                     .h_full()
                     .min_w_0()
@@ -2114,7 +2130,7 @@ impl TaskManagerApp {
             .children(details)
     }
 
-    fn status_bar(&self, summary: &Summary) -> Div {
+    fn status_bar(&self, summary: &Summary) -> Stateful<Div> {
         let platform = self.dashboard.platform_info().label();
         let status = self.dashboard.status().cloned();
         let left = h_flex()
@@ -2173,6 +2189,9 @@ impl TaskManagerApp {
                 .into_any_element(),
         };
         h_flex()
+            .id("status-bar")
+            .role(Role::Status)
+            .aria_label("ステータスバー")
             .items_center()
             .justify_between()
             .gap_3()
@@ -2227,6 +2246,9 @@ impl TaskManagerApp {
                 .on_click(cx.listener(|_this, _event, _window, _cx| {}))
                 .child(
                     v_flex()
+                        .id("kill-dialog")
+                        .role(Role::AlertDialog)
+                        .aria_label("プロセス終了の確認")
                         .w(px(470.0))
                         .p_5()
                         .gap_3()
@@ -2381,6 +2403,8 @@ impl TaskManagerApp {
                 .child(
                     v_flex()
                         .id("help-dialog")
+                        .role(Role::Dialog)
+                        .aria_label("キーボードショートカット一覧")
                         .on_click(cx.listener(|_this, _event, _window, cx| {
                             cx.stop_propagation();
                         }))
@@ -2532,7 +2556,7 @@ impl EntityInputHandler for TaskManagerApp {
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.filter_editing
+        accepts_filter_text_input(self.filter_editing, self.active_modal())
     }
 
     fn text_input_configuration(
@@ -2565,6 +2589,8 @@ impl Render for TaskManagerApp {
 
         div()
             .id("task-manager-root")
+            .role(Role::Main)
+            .aria_label("GPUI Task Manager")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .relative()
@@ -2791,7 +2817,6 @@ enum KeyAction {
     FocusPrevRegion,
 }
 
-/// Top-level keyboard focus regions cycled with `Tab` / `Shift+Tab`.
 /// Single active modal overlay for the native shell.
 ///
 /// Unifying overlays into one enum guarantees that visual layering and keyboard
@@ -2812,6 +2837,13 @@ fn resolve_active_modal(has_pending_kill: bool, help_open: bool) -> Option<Activ
     }
 }
 
+/// Only accept IME / text input into the filter box when filter editing is
+/// active and no modal overlay is currently blocking the main view.
+fn accepts_filter_text_input(filter_editing: bool, active_modal: Option<ActiveModal>) -> bool {
+    filter_editing && active_modal.is_none()
+}
+
+/// Top-level keyboard focus regions cycled with `Tab` / `Shift+Tab`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FocusRegion {
     Filter,
@@ -2934,12 +2966,12 @@ mod tests {
     // attribute macro that would shadow the built-in `#[test]` if `super::*`
     // were imported here.
     use super::{
-        cached_redaction_env, cached_summary, cgroup_group_text, dialog_command,
-        init_native_visibility, key_action, power_summary_text, redact_text, resolve_active_modal,
-        resolve_redaction_env, responsive_layout, signal_enabled, startup_window_visibility,
-        ActiveModal, BackendInit, FocusRegion, KeyAction, SummaryCache, DETAILS_WIDTH,
-        FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH,
-        OVERVIEW_CARD_HEIGHT,
+        accepts_filter_text_input, cached_redaction_env, cached_summary, cgroup_group_text,
+        dialog_command, init_native_visibility, key_action, power_summary_text, redact_text,
+        resolve_active_modal, resolve_redaction_env, responsive_layout, signal_enabled,
+        startup_window_visibility, ActiveModal, BackendInit, FocusRegion, KeyAction, SummaryCache,
+        DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
+        NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::Modifiers;
     use std::sync::Arc;
@@ -3697,6 +3729,53 @@ mod tests {
         assert!(
             !render.contains(".children(dialog)") && !render.contains(".children(help)"),
             "render must not stack parallel dialog and help overlays"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn filter_text_input_is_blocked_while_any_modal_is_active() {
+        assert!(!accepts_filter_text_input(false, None));
+        assert!(accepts_filter_text_input(true, None));
+        assert!(!accepts_filter_text_input(true, Some(ActiveModal::Help)));
+        assert!(!accepts_filter_text_input(
+            true,
+            Some(ActiveModal::ConfirmKill)
+        ));
+        assert!(!accepts_filter_text_input(false, Some(ActiveModal::Help)));
+        assert!(!accepts_filter_text_input(
+            false,
+            Some(ActiveModal::ConfirmKill)
+        ));
+    }
+
+    #[::core::prelude::v1::test]
+    fn accesskit_roles_and_ime_modal_guard_are_wired() {
+        let app_source = include_str!("app.rs");
+        let ui_source = include_str!("ui.rs");
+        for role in [
+            "Role::Main",
+            "Role::Banner",
+            "Role::Toolbar",
+            "Role::SearchInput",
+            "Role::Table",
+            "Role::Region",
+            "Role::Status",
+            "Role::AlertDialog",
+            "Role::Dialog",
+        ] {
+            assert!(
+                app_source.contains(role),
+                "app.rs must wire AccessKit {role}"
+            );
+        }
+        assert!(
+            ui_source.contains("Role::Button"),
+            "ui.rs action_button must wire AccessKit Role::Button"
+        );
+        assert!(
+            app_source
+                .contains("accepts_filter_text_input(self.filter_editing, self.active_modal())"),
+            "EntityInputHandler::accepts_text_input must block IME input while a modal is active"
         );
     }
 }
