@@ -131,6 +131,7 @@ fn main() {
         // gpui-kit 0.13 made `open_window` asynchronous and returns a task;
         // log failures instead of panicking via `expect`.
         gpui_kit::open_window(options, cx, move |window, cx| {
+            window.set_rem_size(px(effective_rem_px(resolve_os_text_scale())));
             let view = cx.new(|cx| app::TaskManagerApp::new(cx, demo, redact));
             view.update(cx, |this, cx| this.start(cx));
             // I4-R3B: seed the probe and dashboard from the platform's initial
@@ -600,6 +601,99 @@ fn run_export(request: &ExportRequest, demo: bool) -> i32 {
     EXIT_OK
 }
 
+/// Base rem size used by GPUI typography helpers (`.text_xs()`, `.text_sm()`).
+const DEFAULT_REM_PX: f32 = 16.0;
+/// Lower bound for OS/environment text-scale factor to keep controls readable.
+const MIN_TEXT_SCALE: f32 = 0.75;
+/// Upper bound for OS/environment text-scale factor to avoid layout blow-up.
+const MAX_TEXT_SCALE: f32 = 2.0;
+/// Reference desktop font point size (KDE/Qt default 10pt -> scale 1.0).
+const BASE_FONT_PT: f32 = 10.0;
+
+/// Parses a positive finite text-scale factor and clamps it to the safe range.
+fn parse_text_scale(raw: &str) -> Option<f32> {
+    let parsed: f32 = raw.trim().parse().ok()?;
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return None;
+    }
+    Some(parsed.clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE))
+}
+
+/// Extracts the general UI font point size from a KDE `kdeglobals` file and
+/// converts it to a scale factor relative to `BASE_FONT_PT` (10pt).
+fn parse_kdeglobals_font_scale(contents: &str) -> Option<f32> {
+    let mut in_general = false;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_general = trimmed.eq_ignore_ascii_case("[General]");
+            continue;
+        }
+        if !in_general {
+            continue;
+        }
+        if let Some(value) = trimmed.strip_prefix("font=") {
+            // Qt font string format: "Family,PointSize,..."
+            let pt_str = value.split(',').nth(1)?.trim();
+            let pt: f32 = pt_str.parse().ok()?;
+            if !pt.is_finite() || pt <= 0.0 {
+                return None;
+            }
+            return Some((pt / BASE_FONT_PT).clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE));
+        }
+    }
+    None
+}
+
+/// Resolves the effective OS/environment text-scale factor.
+///
+/// Priority:
+/// 1. Explicit `TM_TEXT_SCALE` environment variable (cross-platform override).
+/// 2. Linux KDE Plasma `$XDG_CONFIG_HOME/kdeglobals` (or `~/.config/kdeglobals`)
+///    `[General] font=` point size ratio.
+/// 3. Fallback `1.0`.
+fn resolve_os_text_scale() -> f32 {
+    if let Ok(raw) = std::env::var("TM_TEXT_SCALE") {
+        if let Some(scale) = parse_text_scale(&raw) {
+            return scale;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let kdeglobals = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .map(|dir| dir.join("kdeglobals"));
+        if let Some(path) = kdeglobals {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                if meta.len() <= 64 * 1024 {
+                    if let Ok(contents) = std::fs::read_to_string(&path) {
+                        if let Some(scale) = parse_kdeglobals_font_scale(&contents) {
+                            return scale;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    1.0
+}
+
+/// Converts a text-scale factor into a clamped GPUI root rem size in pixels.
+fn effective_rem_px(scale: f32) -> f32 {
+    let safe = if scale.is_finite() && scale > 0.0 {
+        scale.clamp(MIN_TEXT_SCALE, MAX_TEXT_SCALE)
+    } else {
+        1.0
+    };
+    DEFAULT_REM_PX * safe
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1058,5 +1152,32 @@ mod tests {
             !code_lines.contains(concat!("NativeProbe::", "new")),
             "GUI startup must not construct and discard a full NativeProbe before TaskManagerApp::new"
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn text_scale_parsing_clamps_and_rejects_invalid_values() {
+        assert_eq!(parse_text_scale("1.25"), Some(1.25));
+        assert_eq!(parse_text_scale(" 0.5 "), Some(MIN_TEXT_SCALE));
+        assert_eq!(parse_text_scale("3.5"), Some(MAX_TEXT_SCALE));
+        assert_eq!(parse_text_scale("0"), None);
+        assert_eq!(parse_text_scale("-1.0"), None);
+        assert_eq!(parse_text_scale("NaN"), None);
+        assert_eq!(parse_text_scale("inf"), None);
+        assert_eq!(parse_text_scale("abc"), None);
+        assert_eq!(effective_rem_px(1.25), 20.0);
+        assert_eq!(effective_rem_px(f32::NAN), DEFAULT_REM_PX);
+        assert_eq!(effective_rem_px(-2.0), DEFAULT_REM_PX);
+    }
+
+    #[::core::prelude::v1::test]
+    fn kdeglobals_font_scale_extracts_general_section_point_size() {
+        let sample = "[Other]\nfont=Mono,18,-1,5,50,0,0,0,0,0\n[General]\nfont=Noto Sans,12,-1,5,50,0,0,0,0,0\n";
+        assert_eq!(parse_kdeglobals_font_scale(sample), Some(1.2));
+        let huge = "[General]\nfont=Noto Sans,30,-1,5,50,0,0,0,0,0\n";
+        assert_eq!(parse_kdeglobals_font_scale(huge), Some(MAX_TEXT_SCALE));
+        let invalid = "[General]\nfont=Noto Sans,notanumber\n";
+        assert_eq!(parse_kdeglobals_font_scale(invalid), None);
+        let missing = "[Icons]\nTheme=breeze\n";
+        assert_eq!(parse_kdeglobals_font_scale(missing), None);
     }
 }
