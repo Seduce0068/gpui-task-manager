@@ -938,7 +938,10 @@ impl TaskManagerApp {
             .rounded_md()
             .cursor_pointer()
             .hover(|style| style.bg(rgb(palette().surface)))
-            .on_click(cx.listener(move |this, _event, _window, cx| action(this, cx)))
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                action(this, cx);
+            }))
             .child(label)
     }
 
@@ -972,7 +975,7 @@ impl TaskManagerApp {
 
     // ---------------------------------------------------------------- header
 
-    fn header(&self, cx: &mut Context<Self>) -> Div {
+    fn header(&self, layout: WebResponsiveLayout, cx: &mut Context<Self>) -> Div {
         let snapshot = self.dashboard.snapshot();
         let hostname = snapshot
             .and_then(|snapshot| snapshot.hostname.clone())
@@ -996,13 +999,16 @@ impl TaskManagerApp {
             ("ライト", "ダーク")
         };
 
-        h_flex()
-            .justify_between()
-            .h(px(HEADER_HEIGHT))
-            .flex_shrink_0()
-            .child(
-                v_flex()
-                    .items_start()
+        let bar = h_flex().justify_between().flex_shrink_0();
+        let bar = if layout.narrow {
+            bar.flex_wrap().gap_2().min_h(px(HEADER_HEIGHT))
+        } else {
+            bar.h(px(HEADER_HEIGHT))
+        };
+        bar.child(
+            v_flex()
+                .min_w_0()
+                .items_start()
                     .gap_1()
                     .child(
                         h_flex()
@@ -2885,7 +2891,7 @@ impl Render for TaskManagerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
         let layout = web_responsive_layout(f32::from(window.viewport_size().width));
-        let header = self.header(cx);
+        let header = self.header(layout, cx);
         let overview = self.overview(layout);
         let toolbar = self.toolbar(focused, layout, cx);
         let main_area = self.main_area(layout, cx);
@@ -4390,5 +4396,68 @@ mod tests {
         assert_eq!(narrow.filter_box_width, NARROW_FILTER_BOX_WIDTH);
         assert!(narrow.details_width >= MIN_DETAILS_WIDTH);
         assert!(narrow.details_width < DETAILS_WIDTH);
+    }
+
+    #[test]
+    fn web_responsive_layout_boundary_at_960px() {
+        assert_eq!(NARROW_VIEWPORT_WIDTH, 960.0);
+
+        let just_below = web_responsive_layout(959.0);
+        assert!(just_below.narrow);
+        assert_eq!(just_below.overview_columns, 2);
+        assert_eq!(just_below.filter_box_width, NARROW_FILTER_BOX_WIDTH);
+        assert_eq!(
+            just_below.details_width,
+            (959.0_f32 * 0.34).clamp(MIN_DETAILS_WIDTH, DETAILS_WIDTH)
+        );
+
+        let at_boundary = web_responsive_layout(960.0);
+        assert!(!at_boundary.narrow);
+        assert_eq!(at_boundary.overview_columns, 4);
+        assert_eq!(at_boundary.filter_box_width, FILTER_BOX_WIDTH);
+        assert_eq!(at_boundary.details_width, DETAILS_WIDTH);
+
+        let negative = web_responsive_layout(-1.0);
+        assert!(!negative.narrow);
+        assert_eq!(negative.overview_columns, 4);
+        assert_eq!(negative.filter_box_width, FILTER_BOX_WIDTH);
+        assert_eq!(negative.details_width, DETAILS_WIDTH);
+
+        let very_narrow = web_responsive_layout(400.0);
+        assert!(very_narrow.narrow);
+        assert_eq!(very_narrow.overview_columns, 2);
+        assert_eq!(very_narrow.details_width, MIN_DETAILS_WIDTH);
+    }
+
+    #[test]
+    fn web_header_is_responsive_and_menu_item_restores_focus() {
+        let shell = include_str!("shell.rs");
+        let header_fn = shell
+            .split("fn header(&self, layout: WebResponsiveLayout, cx: &mut Context<Self>) -> Div {")
+            .nth(1)
+            .expect("responsive header must exist")
+            .split("fn overview(&self, layout: WebResponsiveLayout) -> Div {")
+            .next()
+            .expect("header slice must end");
+        assert!(
+            header_fn.contains("if layout.narrow"),
+            "header must adapt for narrow viewports"
+        );
+        assert!(
+            header_fn.contains(".flex_wrap()"),
+            "narrow header must wrap to avoid horizontal clipping"
+        );
+
+        let menu_fn = shell
+            .split("fn menu_item(")
+            .nth(1)
+            .expect("menu_item must exist")
+            .split("fn apply_input_outcome(")
+            .next()
+            .expect("menu_item slice must end");
+        assert!(
+            menu_fn.contains("this.focus_handle.focus(window, cx);"),
+            "row context menu actions must restore keyboard focus"
+        );
     }
 }
