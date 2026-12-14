@@ -238,7 +238,7 @@ impl<T> RetryableCollector<T> {
 }
 
 /// Interval for refreshing slow-changing platform metadata (disks, users,
-/// power state, and per-process cgroups).
+/// power state, per-process cgroups, and Linux thread counts).
 ///
 /// The first sample always refreshes immediately; subsequent samples reuse the
 /// cached values until this interval elapses, avoiding per-second `/proc` and
@@ -318,10 +318,14 @@ pub struct NativeProbe {
     /// When the previous sample was taken, used to turn CPU-time deltas into
     /// percentages.
     last_sample_at: Option<Instant>,
-    /// When slow-changing metadata (disks, users, power, cgroups) was last refreshed.
+    /// When slow-changing metadata (disks, users, power, cgroups, and Linux
+    /// thread counts) was last refreshed.
     last_slow_refresh_at: Option<Instant>,
     cached_power: Option<PowerSnapshot>,
     cached_cgroups: Option<Vec<CgroupGroup>>,
+    /// Cached per-process thread counts populated during slow refreshes on
+    /// Linux so `/proc/<pid>/task` is not re-scanned every second.
+    cached_thread_counts: HashMap<ProcessKey, u32>,
 }
 
 impl NativeProbe {
@@ -389,7 +393,22 @@ impl NativeProbe {
             last_slow_refresh_at: None,
             cached_power: None,
             cached_cgroups: None,
+            cached_thread_counts: HashMap::new(),
         })
+    }
+
+    /// Lightweight startup check verifying that `sysinfo` can initialise on
+    /// this host without performing a full process, network, disk, user or
+    /// sensor scan.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProbeError::Io`] on the same `sysinfo` initialisation failure
+    /// that [`Self::new`] would report.
+    pub fn preflight() -> Result<(), ProbeError> {
+        System::new_with_specifics(RefreshKind::nothing())
+            .map(|_| ())
+            .map_err(|err| ProbeError::Io(format!("sysinfo の初期化に失敗: {err}")))
     }
 
     /// Takes one sample without going through the [`SystemProbe`] trait.
@@ -439,12 +458,6 @@ impl NativeProbe {
             true,
             process_refresh_kind(),
         );
-        // Collect task IDs in a second pass so sysinfo never inserts thread
-        // entries into its process map (R4-A01). `Some(&pids)` mode keeps the
-        // task set on each process but clears the thread list it would have
-        // added to the map.
-        #[cfg(target_os = "linux")]
-        refresh_thread_counts(&mut self.system);
         // Optional collectors are rebuilt on a backoff after a failure so a
         // transient startup error cannot disable a section forever (R2-PLATFORM-01).
         if let Some(networks) = self.networks.as_mut() {
@@ -484,6 +497,14 @@ impl NativeProbe {
                 .retry_if_due(now, || Users::new_with_refreshed_list().ok());
         }
         if refresh_slow {
+            // Collect task IDs in a second pass on the slow cadence so sysinfo
+            // never inserts thread entries into its process map (R4-A01) while
+            // avoiding a per-second `/proc/<pid>/task` scan across every PID.
+            #[cfg(target_os = "linux")]
+            {
+                refresh_thread_counts(&mut self.system);
+                self.cached_thread_counts = collect_thread_counts(&self.system);
+            }
             // One power read feeds both the snapshot and its sampling plan:
             // two sysfs reads could straddle a state change and disagree.
             self.cached_power = Some(platform_power_snapshot());
@@ -652,9 +673,10 @@ impl NativeProbe {
                     virtual_memory_bytes: process.virtual_memory(),
                     // `sysinfo` excludes the process's own (main) thread from
                     // `tasks()`, so a single-threaded process reports one
-                    // thread rather than zero. Only Linux collects tasks, so
-                    // other platforms report `None` (shown as "—").
-                    threads: thread_count(process),
+                    // thread rather than zero. Only Linux collects tasks (on
+                    // the slow-refresh cadence), so other platforms report
+                    // `None` (shown as "—").
+                    threads: self.cached_thread_counts.get(&key).copied(),
                     parent_pid: process.parent().map(Pid::as_u32),
                 }
             })
@@ -1141,11 +1163,19 @@ fn thread_count(process: &sysinfo::Process) -> Option<u32> {
         .map(|tasks| tasks.len().saturating_add(1).min(u32::MAX as usize) as u32)
 }
 
-/// Number of threads in `process`, or `None` when the platform cannot report
-/// it.
-#[cfg(not(target_os = "linux"))]
-fn thread_count(_process: &sysinfo::Process) -> Option<u32> {
-    None
+/// Snapshots per-process thread counts from `system` after
+/// [`refresh_thread_counts`] populates Linux task sets.
+#[cfg(target_os = "linux")]
+fn collect_thread_counts(system: &System) -> HashMap<ProcessKey, u32> {
+    system
+        .processes()
+        .iter()
+        .filter(|(_, process)| process.thread_kind() != Some(ThreadKind::Userland))
+        .filter_map(|(pid, process)| {
+            let count = thread_count(process)?;
+            Some((ProcessKey::new(pid.as_u32(), process.start_time()), count))
+        })
+        .collect()
 }
 
 /// Maps a failed Unix signal operation onto a [`ControlError`].
@@ -2606,5 +2636,68 @@ mod tests {
                 .is_some_and(|refreshed| refreshed > expired),
             "slow metadata must refresh after SLOW_REFRESH_INTERVAL"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn thread_counts_populate_on_first_sample_and_reuse_cache_until_slow_interval() {
+        let mut probe = NativeProbe::new().expect("native probe");
+        assert!(probe.cached_thread_counts.is_empty());
+
+        let self_pid = std::process::id();
+        let first = probe.sample_native().expect("first sample");
+        let first_self = first
+            .processes
+            .iter()
+            .find(|process| process.key.pid == self_pid)
+            .expect("sampler must see itself");
+        let initial_threads = first_self
+            .threads
+            .expect("first sample must populate Linux thread counts");
+        assert!(initial_threads >= 1);
+        assert_eq!(
+            probe.cached_thread_counts.get(&first_self.key).copied(),
+            Some(initial_threads)
+        );
+
+        // Overwrite the cached entry with a sentinel value and sample again
+        // immediately: within SLOW_REFRESH_INTERVAL the probe must reuse the
+        // cache rather than rescanning `/proc/<pid>/task`.
+        const SENTINEL_THREADS: u32 = 999_999;
+        probe
+            .cached_thread_counts
+            .insert(first_self.key, SENTINEL_THREADS);
+        let second = probe.sample_native().expect("second sample");
+        let second_self = second
+            .processes
+            .iter()
+            .find(|process| process.key.pid == self_pid)
+            .expect("sampler must still see itself");
+        assert_eq!(
+            second_self.threads,
+            Some(SENTINEL_THREADS),
+            "thread counts must reuse cached values within SLOW_REFRESH_INTERVAL"
+        );
+
+        // Once SLOW_REFRESH_INTERVAL elapses, `/proc/<pid>/task` is refreshed
+        // again and replaces the sentinel with the live thread count.
+        let expired = Instant::now() - SLOW_REFRESH_INTERVAL - Duration::from_secs(1);
+        probe.last_slow_refresh_at = Some(expired);
+        let third = probe.sample_native().expect("third sample");
+        let third_self = third
+            .processes
+            .iter()
+            .find(|process| process.key.pid == self_pid)
+            .expect("sampler must still see itself");
+        let refreshed_threads = third_self
+            .threads
+            .expect("thread counts must refresh after SLOW_REFRESH_INTERVAL");
+        assert!(refreshed_threads >= 1);
+        assert_ne!(refreshed_threads, SENTINEL_THREADS);
+    }
+
+    #[test]
+    fn preflight_succeeds_on_supported_host() {
+        assert!(NativeProbe::preflight().is_ok());
     }
 }
