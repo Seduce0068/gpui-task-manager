@@ -29,6 +29,7 @@ pub fn card(title: impl Into<SharedString>, accent: u32, body: impl IntoElement)
         .gap_2()
         .p_3()
         .rounded_lg()
+        .overflow_hidden()
         .bg(rgb(palette().mantle))
         .border_1()
         .border_color(rgb(palette().surface))
@@ -192,16 +193,19 @@ pub fn pill(text: impl Into<SharedString>, fg: u32, bg: u32) -> Div {
 /// A label/value row for the details panel.
 pub fn kv(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Div {
     h_flex()
+        .min_w_0()
         .justify_between()
         .gap_2()
         .text_xs()
         .child(
             div()
+                .flex_shrink_0()
                 .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                 .child(label.into()),
         )
         .child(
             div()
+                .min_w_0()
                 .text_color(rgb(on_fill_text_color(palette().subtext, palette().mantle)))
                 .truncate()
                 .child(value.into()),

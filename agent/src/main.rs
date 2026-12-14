@@ -1198,15 +1198,28 @@ fn snapshot_response(
 /// The rules live in `tm_core::redact` so the native shell (`--redact`) and
 /// this endpoint cannot drift. Values are captured before redaction and owned
 /// as Strings to avoid borrowing a snapshot we are about to mutate.
+/// Process-lifetime cache of `HOME` and `USER`/`LOGNAME` for snapshot redaction.
+///
+/// Reading the environment once avoids repeated `std::env::var` lookups on
+/// every `/snapshot?redact=1` request.
+static REDACTION_ENV: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+
+fn cached_redaction_env() -> &'static (String, String) {
+    REDACTION_ENV.get_or_init(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default();
+        (home, user)
+    })
+}
+
 fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot, token: &str) {
     let original_hostname = snapshot.hostname.clone().unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_default();
+    let (home, user) = cached_redaction_env();
     let ids = tm_core::redact::RedactionIdentifiers {
-        home: &home,
-        user: &user,
+        home,
+        user,
         hostname: &original_hostname,
     };
     tm_core::redact::redact_snapshot(snapshot, &ids);
@@ -2364,5 +2377,12 @@ mod tests {
         assert!(posted.contains("Allow: GET, OPTIONS"));
 
         handle.join().expect("demo stream server thread");
+    }
+
+    #[test]
+    fn cached_redaction_env_returns_stable_reference() {
+        let first = cached_redaction_env();
+        let second = cached_redaction_env();
+        assert!(std::ptr::eq(first, second));
     }
 }
