@@ -709,6 +709,7 @@ impl TaskManagerApp {
                 if let Some(command) = dialog_command(&key, modifiers) {
                     self.handle_command(command, cx);
                 }
+                cx.stop_propagation();
                 return;
             }
             Some(ActiveModal::Help) => {
@@ -724,6 +725,7 @@ impl TaskManagerApp {
                         self.close_help(cx);
                     }
                 }
+                cx.stop_propagation();
                 return;
             }
             None => {}
@@ -1382,23 +1384,28 @@ impl TaskManagerApp {
                         .text_color(rgb(on_fill_text_color(palette().blue, palette().base)))
                         .child(if composing_active { "変換中" } else { "▌" }),
                 )
-                .child(
-                    canvas(
-                        |bounds, _window, _cx| bounds,
-                        move |bounds, _prepaint, window, cx| {
-                            window.handle_input(
-                                &input_focus_handle,
-                                ElementInputHandler::new(bounds, input_view.clone()),
-                                cx,
-                            );
-                        },
+            })
+            .when(
+                accepts_filter_text_input(editing, self.active_modal()),
+                |this| {
+                    this.child(
+                        canvas(
+                            |bounds, _window, _cx| bounds,
+                            move |bounds, _prepaint, window, cx| {
+                                window.handle_input(
+                                    &input_focus_handle,
+                                    ElementInputHandler::new(bounds, input_view.clone()),
+                                    cx,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
                     )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
-            });
+                },
+            );
 
         let clear_button = action_button(
             "filter-clear",
@@ -2111,9 +2118,8 @@ impl TaskManagerApp {
             .child(
                 v_flex()
                     .id("process-table-region")
-                    .role(Role::Table)
+                    .role(Role::Region)
                     .aria_label("プロセス一覧")
-                    .aria_row_count(self.dashboard.visible_count())
                     .flex_1()
                     .h_full()
                     .min_w_0()
@@ -2190,8 +2196,6 @@ impl TaskManagerApp {
         };
         h_flex()
             .id("status-bar")
-            .role(Role::Status)
-            .aria_label("ステータスバー")
             .items_center()
             .justify_between()
             .gap_3()
@@ -2201,7 +2205,13 @@ impl TaskManagerApp {
             .border_t_1()
             .border_color(rgb(palette().surface))
             .child(left)
-            .child(right)
+            .child(
+                div()
+                    .id("status-message")
+                    .role(Role::Status)
+                    .aria_label("ステータスメッセージ")
+                    .child(right),
+            )
     }
 
     fn kill_dialog(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
@@ -2498,6 +2508,9 @@ impl EntityInputHandler for TaskManagerApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !accepts_filter_text_input(self.filter_editing, self.active_modal()) {
+            return;
+        }
         let outcome = self.filter_input.replace_text(range, text);
         self.apply_input_outcome(outcome, cx);
     }
@@ -2510,6 +2523,9 @@ impl EntityInputHandler for TaskManagerApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !accepts_filter_text_input(self.filter_editing, self.active_modal()) {
+            return;
+        }
         let outcome = self
             .filter_input
             .replace_and_mark(range, new_text, new_selected_range);
@@ -3750,32 +3766,73 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn accesskit_roles_and_ime_modal_guard_are_wired() {
-        let app_source = include_str!("app.rs");
-        let ui_source = include_str!("ui.rs");
+        let app_prod = include_str!("app.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("app.rs must have production code before #[cfg(test)]");
+        let ui_prod = include_str!("ui.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("ui.rs must have production code");
+
         for role in [
             "Role::Main",
             "Role::Banner",
             "Role::Toolbar",
             "Role::SearchInput",
-            "Role::Table",
             "Role::Region",
             "Role::Status",
             "Role::AlertDialog",
             "Role::Dialog",
         ] {
             assert!(
-                app_source.contains(role),
-                "app.rs must wire AccessKit {role}"
+                app_prod.contains(role),
+                "app.rs production code must wire AccessKit {role}"
             );
         }
         assert!(
-            ui_source.contains("Role::Button"),
+            ui_prod.contains("Role::Button"),
             "ui.rs action_button must wire AccessKit Role::Button"
         );
+
+        let on_key_down = app_prod
+            .split("fn on_key_down(")
+            .nth(1)
+            .expect("on_key_down must exist")
+            .split("let Some(action) = key_action(")
+            .next()
+            .expect("modal dispatch slice must precede key_action");
         assert!(
-            app_source
-                .contains("accepts_filter_text_input(self.filter_editing, self.active_modal())"),
-            "EntityInputHandler::accepts_text_input must block IME input while a modal is active"
+            on_key_down.matches("cx.stop_propagation()").count() >= 2,
+            "both modal branches in on_key_down must call cx.stop_propagation() to block platform key_char leak"
+        );
+
+        let toolbar = app_prod
+            .split("fn toolbar(")
+            .nth(1)
+            .expect("toolbar must exist")
+            .split("fn main_area(")
+            .next()
+            .expect("toolbar slice must terminate");
+        assert!(
+            toolbar.contains("accepts_filter_text_input(")
+                && toolbar.contains("window.handle_input("),
+            "toolbar must gate window.handle_input registration on accepts_filter_text_input"
+        );
+
+        let input_handler = app_prod
+            .split("impl EntityInputHandler for TaskManagerApp {")
+            .nth(1)
+            .expect("EntityInputHandler impl must exist")
+            .split("impl Render for TaskManagerApp {")
+            .next()
+            .expect("EntityInputHandler slice must terminate");
+        assert!(
+            input_handler
+                .matches("accepts_filter_text_input(self.filter_editing, self.active_modal())")
+                .count()
+                >= 3,
+            "EntityInputHandler must guard accepts_text_input, replace_text_in_range, and replace_and_mark_text_in_range"
         );
     }
 }
