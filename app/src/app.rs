@@ -197,6 +197,7 @@ pub struct TaskManagerApp {
     /// すべて [`EntityInputHandler`] 経由でここを通る。
     filter_input: FilterInput,
     show_help: bool,
+    focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
     demo_mode: bool,
@@ -297,6 +298,7 @@ impl TaskManagerApp {
             filter_editing: false,
             filter_input: FilterInput::new(),
             show_help: false,
+            focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             demo_mode,
@@ -582,6 +584,7 @@ impl TaskManagerApp {
             }
             self.filter_editing = true;
         }
+        self.focus_region = FocusRegion::Filter;
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -589,6 +592,9 @@ impl TaskManagerApp {
     /// 絞り込み編集を終了する。確定文字列は Dashboard に残したままにする。
     fn end_filter_editing(&mut self, cx: &mut Context<Self>) {
         self.filter_editing = false;
+        if self.focus_region == FocusRegion::Filter {
+            self.focus_region = FocusRegion::Table;
+        }
         self.filter_input.unmark();
         cx.notify();
     }
@@ -782,7 +788,30 @@ impl TaskManagerApp {
                 let paused = !self.dashboard.paused();
                 self.handle_command(Command::SetPaused(paused), cx);
             }
-            KeyAction::ToggleDetails => self.handle_command(Command::ToggleDetails, cx),
+            KeyAction::ToggleDetails => {
+                self.handle_command(Command::ToggleDetails, cx);
+                if !self.dashboard.details_visible() && self.focus_region == FocusRegion::Details {
+                    self.focus_region = FocusRegion::Table;
+                }
+            }
+            KeyAction::FocusNextRegion | KeyAction::FocusPrevRegion => {
+                let reverse = matches!(action, KeyAction::FocusPrevRegion);
+                let next = self
+                    .focus_region
+                    .step(reverse, self.dashboard.details_visible());
+                self.focus_region = next;
+                match next {
+                    FocusRegion::Filter => self.begin_filter_editing(window, cx),
+                    FocusRegion::Table | FocusRegion::Details => {
+                        if self.filter_editing {
+                            self.filter_editing = false;
+                            self.filter_input.unmark();
+                        }
+                        cx.notify();
+                    }
+                }
+                cx.stop_propagation();
+            }
             KeyAction::Refresh => self.handle_command(Command::Tick, cx),
             KeyAction::ShowHelp => {
                 self.show_help = true;
@@ -2016,7 +2045,11 @@ impl TaskManagerApp {
             .h_full()
             .bg(rgb(palette().mantle))
             .border_1()
-            .border_color(rgb(palette().surface))
+            .border_color(rgb(if self.focus_region == FocusRegion::Details {
+                palette().blue
+            } else {
+                palette().surface
+            }))
             .p_4()
             .gap_3()
             .child(section_title("プロセス詳細"))
@@ -2049,6 +2082,12 @@ impl TaskManagerApp {
                     .h_full()
                     .min_w_0()
                     .min_h_0()
+                    .border_1()
+                    .border_color(rgb(if self.focus_region == FocusRegion::Table {
+                        palette().blue
+                    } else {
+                        palette().base
+                    }))
                     .child(header)
                     .child(list),
             )
@@ -2725,6 +2764,37 @@ enum KeyAction {
     Refresh,
     ShowHelp,
     ClearFilter,
+    /// Tab: cycle keyboard focus forward across major regions.
+    FocusNextRegion,
+    /// Shift+Tab: cycle keyboard focus backward across major regions.
+    FocusPrevRegion,
+}
+
+/// Top-level keyboard focus regions cycled with `Tab` / `Shift+Tab`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FocusRegion {
+    Filter,
+    Table,
+    Details,
+}
+
+impl FocusRegion {
+    fn step(self, reverse: bool, details_visible: bool) -> Self {
+        if !details_visible {
+            return match self {
+                Self::Filter => Self::Table,
+                Self::Table | Self::Details => Self::Filter,
+            };
+        }
+        match (self, reverse) {
+            (Self::Filter, false) => Self::Table,
+            (Self::Table, false) => Self::Details,
+            (Self::Details, false) => Self::Filter,
+            (Self::Filter, true) => Self::Details,
+            (Self::Table, true) => Self::Filter,
+            (Self::Details, true) => Self::Table,
+        }
+    }
 }
 
 /// Resolves a key press to a shell action without touching GPUI state.
@@ -2748,6 +2818,20 @@ fn key_action(
 ) -> Option<KeyAction> {
     if composing {
         return None;
+    }
+    // Tab / Shift+Tab cycles focus across major regions in both normal and
+    // filter-editing modes (unless another modifier is held or IME is composing).
+    if key == "tab"
+        && !modifiers.control
+        && !modifiers.platform
+        && !modifiers.alt
+        && !modifiers.function
+    {
+        return Some(if modifiers.shift {
+            KeyAction::FocusPrevRegion
+        } else {
+            KeyAction::FocusNextRegion
+        });
     }
     if editing_text {
         // Let the platform handle word deletion and other modified editing keys.
@@ -2811,9 +2895,9 @@ mod tests {
     use super::{
         cached_redaction_env, cached_summary, cgroup_group_text, dialog_command,
         init_native_visibility, key_action, power_summary_text, redact_text, resolve_redaction_env,
-        responsive_layout, signal_enabled, startup_window_visibility, BackendInit, KeyAction,
-        SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
-        NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+        responsive_layout, signal_enabled, startup_window_visibility, BackendInit, FocusRegion,
+        KeyAction, SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH,
+        NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::Modifiers;
     use std::sync::Arc;
@@ -3476,5 +3560,54 @@ mod tests {
         let very_narrow = responsive_layout(400.0);
         assert_eq!(very_narrow.overview_columns, 2);
         assert_eq!(very_narrow.details_width, MIN_DETAILS_WIDTH);
+    }
+
+    #[test]
+    fn focus_region_cycles_forward_and_backward() {
+        assert_eq!(FocusRegion::Filter.step(false, true), FocusRegion::Table);
+        assert_eq!(FocusRegion::Table.step(false, true), FocusRegion::Details);
+        assert_eq!(FocusRegion::Details.step(false, true), FocusRegion::Filter);
+
+        assert_eq!(FocusRegion::Filter.step(true, true), FocusRegion::Details);
+        assert_eq!(FocusRegion::Details.step(true, true), FocusRegion::Table);
+        assert_eq!(FocusRegion::Table.step(true, true), FocusRegion::Filter);
+
+        // Details hidden: cycle strictly between Filter and Table.
+        assert_eq!(FocusRegion::Filter.step(false, false), FocusRegion::Table);
+        assert_eq!(FocusRegion::Table.step(false, false), FocusRegion::Filter);
+        assert_eq!(FocusRegion::Details.step(false, false), FocusRegion::Filter);
+        assert_eq!(FocusRegion::Table.step(true, false), FocusRegion::Filter);
+    }
+
+    #[test]
+    fn tab_and_shift_tab_resolve_unless_composing_or_modified() {
+        let plain = Modifiers::default();
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+
+        assert_eq!(
+            key_action("tab", plain, false, false),
+            Some(KeyAction::FocusNextRegion)
+        );
+        assert_eq!(
+            key_action("tab", shift, false, false),
+            Some(KeyAction::FocusPrevRegion)
+        );
+        assert_eq!(
+            key_action("tab", plain, true, false),
+            Some(KeyAction::FocusNextRegion)
+        );
+        assert_eq!(
+            key_action("tab", shift, true, false),
+            Some(KeyAction::FocusPrevRegion)
+        );
+        assert_eq!(key_action("tab", plain, true, true), None);
+        assert_eq!(key_action("tab", ctrl, false, false), None);
     }
 }
