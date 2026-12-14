@@ -160,6 +160,8 @@ pub fn action_button(
 ) -> Stateful<Div> {
     let base = div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
         .flex()
         .flex_shrink_0()
         .items_center()
