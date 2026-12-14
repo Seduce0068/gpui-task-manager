@@ -514,6 +514,31 @@ impl TaskManagerApp {
         )
     }
 
+    /// Returns the single currently active modal overlay, if any.
+    ///
+    /// Both keyboard dispatch (`on_key_down`) and visual rendering (`render`)
+    /// read from this single source of truth so confirmation dialogs always take
+    /// precedence over the help overlay and two modals can never stack.
+    fn active_modal(&self) -> Option<ActiveModal> {
+        resolve_active_modal(self.dashboard.pending_kill().is_some(), self.show_help)
+    }
+
+    /// Opens the help overlay unless a higher-priority confirmation dialog is open.
+    fn open_help(&mut self, cx: &mut Context<Self>) {
+        if self.dashboard.pending_kill().is_none() {
+            self.show_help = true;
+            cx.notify();
+        }
+    }
+
+    /// Closes the help overlay.
+    fn close_help(&mut self, cx: &mut Context<Self>) {
+        if self.show_help {
+            self.show_help = false;
+            cx.notify();
+        }
+    }
+
     fn handle_command(&mut self, command: Command, cx: &mut Context<Self>) {
         // Suppress redundant repaints from periodic ticks while sampling is paused.
         if matches!(command, Command::Tick) && self.dashboard.paused() {
@@ -676,33 +701,32 @@ impl TaskManagerApp {
         let key = event.keystroke.key.to_lowercase();
         let modifiers = event.keystroke.modifiers;
 
-        // Confirmation dialog first: its key contract is deliberately narrow and
-        // safety-critical (a bare Enter always cancels). Keep this path ahead of
-        // text editing so an Enter pressed with the dialog open never edits the
-        // filter instead.
-        if self.dashboard.pending_kill().is_some() {
-            if let Some(command) = dialog_command(&key, modifiers) {
-                self.handle_command(command, cx);
+        // Single modal dispatch matching `render`'s `ActiveModal` resolution:
+        // confirmation dialog always outranks help, and while any modal is active
+        // keystrokes never leak through to the underlying table or filter.
+        match self.active_modal() {
+            Some(ActiveModal::ConfirmKill) => {
+                if let Some(command) = dialog_command(&key, modifiers) {
+                    self.handle_command(command, cx);
+                }
+                return;
             }
-            return;
-        }
-
-        // Help overlay keeps its original priority over filter editing: a bare
-        // Esc/F1 always closes it. Modified keys are ignored here as well, so
-        // the overlay cannot be dismissed by an IME/shortcut gesture.
-        // While an IME composition is active, Esc/F1 belong to the input
-        // method (candidate cancel / commit), not to the help overlay.
-        if self.show_help && !self.filter_input.is_composing() {
-            let unmodified = !modifiers.control
-                && !modifiers.platform
-                && !modifiers.alt
-                && !modifiers.shift
-                && !modifiers.function;
-            if unmodified && (key == "escape" || key == "f1") {
-                self.show_help = false;
-                cx.notify();
+            Some(ActiveModal::Help) => {
+                // While an IME composition is active, Esc/F1 belong to the input
+                // method rather than the help overlay, but still must not leak.
+                if !self.filter_input.is_composing() {
+                    let unmodified = !modifiers.control
+                        && !modifiers.platform
+                        && !modifiers.alt
+                        && !modifiers.shift
+                        && !modifiers.function;
+                    if unmodified && (key == "escape" || key == "f1") {
+                        self.close_help(cx);
+                    }
+                }
+                return;
             }
-            return;
+            None => {}
         }
 
         // Single resolution point for every other keystroke. `key_action`
@@ -813,10 +837,7 @@ impl TaskManagerApp {
                 cx.stop_propagation();
             }
             KeyAction::Refresh => self.handle_command(Command::Tick, cx),
-            KeyAction::ShowHelp => {
-                self.show_help = true;
-                cx.notify();
-            }
+            KeyAction::ShowHelp => self.open_help(cx),
             KeyAction::ClearFilter => {
                 if self.dashboard.filter().is_active() {
                     self.handle_command(Command::ClearFilter, cx);
@@ -911,8 +932,7 @@ impl TaskManagerApp {
                         true,
                         cx.listener(|this, _event, window, cx| {
                             this.focus_handle.focus(window, cx);
-                            this.show_help = true;
-                            cx.notify();
+                            this.open_help(cx);
                         }),
                     ))
                     .child(action_button(
@@ -2307,6 +2327,7 @@ impl TaskManagerApp {
             ("Home / End", "先頭 / 末尾"),
             ("Space", "更新の一時停止・再開"),
             ("Ctrl+F / Cmd+F", "絞り込み入力"),
+            ("Tab / Shift+Tab", "フィルタ・一覧・詳細のフォーカス移動"),
             ("Ctrl+K / Cmd+K", "選択プロセスの終了"),
             ("F2", "詳細パネルの表示切替"),
             ("F5", "今すぐ更新"),
@@ -2354,9 +2375,8 @@ impl TaskManagerApp {
                 .bg(rgba(0x000000A6))
                 .occlude()
                 .on_click(cx.listener(|this, _event, window, cx| {
-                    this.show_help = false;
                     this.focus_handle.focus(window, cx);
-                    cx.notify();
+                    this.close_help(cx);
                 }))
                 .child(
                     v_flex()
@@ -2389,8 +2409,7 @@ impl TaskManagerApp {
                                     true,
                                     cx.listener(|this, _event, window, cx| {
                                         this.focus_handle.focus(window, cx);
-                                        this.show_help = false;
-                                        cx.notify();
+                                        this.close_help(cx);
                                     }),
                                 )),
                         )
@@ -2538,8 +2557,11 @@ impl Render for TaskManagerApp {
         let toolbar = self.toolbar(&summary, layout, cx);
         let main = self.main_area(layout, cx);
         let status = self.status_bar(&summary);
-        let dialog = self.kill_dialog(cx);
-        let help = self.help_overlay(cx);
+        let modal = match self.active_modal() {
+            Some(ActiveModal::ConfirmKill) => self.kill_dialog(cx),
+            Some(ActiveModal::Help) => self.help_overlay(cx),
+            None => None,
+        };
 
         div()
             .id("task-manager-root")
@@ -2556,8 +2578,7 @@ impl Render for TaskManagerApp {
             .child(toolbar)
             .child(main)
             .child(status)
-            .children(dialog)
-            .children(help)
+            .children(modal)
     }
 }
 
@@ -2771,6 +2792,26 @@ enum KeyAction {
 }
 
 /// Top-level keyboard focus regions cycled with `Tab` / `Shift+Tab`.
+/// Single active modal overlay for the native shell.
+///
+/// Unifying overlays into one enum guarantees that visual layering and keyboard
+/// dispatch always agree, and `ConfirmKill` strictly outranks `Help`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveModal {
+    ConfirmKill,
+    Help,
+}
+
+fn resolve_active_modal(has_pending_kill: bool, help_open: bool) -> Option<ActiveModal> {
+    if has_pending_kill {
+        Some(ActiveModal::ConfirmKill)
+    } else if help_open {
+        Some(ActiveModal::Help)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FocusRegion {
     Filter,
@@ -2894,10 +2935,11 @@ mod tests {
     // were imported here.
     use super::{
         cached_redaction_env, cached_summary, cgroup_group_text, dialog_command,
-        init_native_visibility, key_action, power_summary_text, redact_text, resolve_redaction_env,
-        responsive_layout, signal_enabled, startup_window_visibility, BackendInit, FocusRegion,
-        KeyAction, SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH,
-        NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+        init_native_visibility, key_action, power_summary_text, redact_text, resolve_active_modal,
+        resolve_redaction_env, responsive_layout, signal_enabled, startup_window_visibility,
+        ActiveModal, BackendInit, FocusRegion, KeyAction, SummaryCache, DETAILS_WIDTH,
+        FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH,
+        OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::Modifiers;
     use std::sync::Arc;
@@ -3609,5 +3651,52 @@ mod tests {
         );
         assert_eq!(key_action("tab", plain, true, true), None);
         assert_eq!(key_action("tab", ctrl, false, false), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn active_modal_prioritizes_confirm_kill_over_help() {
+        assert_eq!(resolve_active_modal(false, false), None);
+        assert_eq!(resolve_active_modal(false, true), Some(ActiveModal::Help));
+        assert_eq!(
+            resolve_active_modal(true, false),
+            Some(ActiveModal::ConfirmKill)
+        );
+        // Even if both flags were somehow set, ConfirmKill strictly wins so
+        // visual stacking and key routing never disagree.
+        assert_eq!(
+            resolve_active_modal(true, true),
+            Some(ActiveModal::ConfirmKill)
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn render_and_key_dispatch_share_single_active_modal() {
+        let source = include_str!("app.rs");
+        let on_key_down = source
+            .split("fn on_key_down(")
+            .nth(1)
+            .expect("on_key_down must exist")
+            .split("/// Returns a display string")
+            .next()
+            .expect("on_key_down slice must terminate");
+        assert!(
+            on_key_down.contains("match self.active_modal()"),
+            "on_key_down must dispatch modals through self.active_modal()"
+        );
+        let render = source
+            .split("impl Render for TaskManagerApp {")
+            .nth(1)
+            .expect("Render impl must exist")
+            .split("/// Whether a signal button must be interactive")
+            .next()
+            .expect("Render slice must terminate");
+        assert!(
+            render.contains("match self.active_modal()"),
+            "render must select at most one modal through self.active_modal()"
+        );
+        assert!(
+            !render.contains(".children(dialog)") && !render.contains(".children(help)"),
+            "render must not stack parallel dialog and help overlays"
+        );
     }
 }
