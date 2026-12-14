@@ -446,15 +446,12 @@ fn parse_export_format(value: &str) -> Result<ExportFormat, String> {
 /// an unredacted snapshot cannot leak local identifiers even when the caller
 /// did not pass `--redact`.
 fn render_export(snapshot: &tm_core::SystemSnapshot, format: ExportFormat) -> String {
-    let hostname = snapshot.hostname.clone().unwrap_or_default();
-    let home = std::env::var("HOME").unwrap_or_default();
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_default();
+    let hostname = snapshot.hostname.as_deref().unwrap_or("");
+    let (home, user) = crate::app::cached_redaction_env();
     let ids = tm_core::redact::RedactionIdentifiers {
-        home: &home,
-        user: &user,
-        hostname: &hostname,
+        home,
+        user,
+        hostname,
     };
     match format {
         ExportFormat::Csv => tm_core::export::snapshot_to_csv(snapshot, &ids),

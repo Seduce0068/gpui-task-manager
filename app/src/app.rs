@@ -7,7 +7,7 @@
 //! executor, so the UI thread never blocks on `/proc` reads.
 
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::base::{h_flex, v_flex};
@@ -32,6 +32,40 @@ const COL_USER: f32 = 104.0;
 const COL_STATUS: f32 = 78.0;
 const COL_THREADS: f32 = 64.0;
 const DETAILS_WIDTH: f32 = 320.0;
+const MIN_DETAILS_WIDTH: f32 = 240.0;
+/// Overview card height aligned with the web shell (260 px) so the system card
+/// accommodates host, uptime, process count, 2 disks and up to 3 temperature
+/// sensors without overflowing into the toolbar.
+const OVERVIEW_CARD_HEIGHT: f32 = 260.0;
+/// Viewport width below which overview cards wrap into a 2x2 grid and the
+/// filter box / details panel narrow to avoid horizontal clipping.
+const NARROW_LAYOUT_WIDTH: f32 = 960.0;
+const FILTER_BOX_WIDTH: f32 = 300.0;
+const NARROW_FILTER_BOX_WIDTH: f32 = 200.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ResponsiveLayout {
+    overview_columns: usize,
+    filter_box_width: f32,
+    details_width: f32,
+}
+
+fn responsive_layout(viewport_width: f32) -> ResponsiveLayout {
+    let narrow = viewport_width > 0.0 && viewport_width < NARROW_LAYOUT_WIDTH;
+    if narrow {
+        ResponsiveLayout {
+            overview_columns: 2,
+            filter_box_width: NARROW_FILTER_BOX_WIDTH,
+            details_width: (viewport_width * 0.34).clamp(MIN_DETAILS_WIDTH, DETAILS_WIDTH),
+        }
+    } else {
+        ResponsiveLayout {
+            overview_columns: 4,
+            filter_box_width: FILTER_BOX_WIDTH,
+            details_width: DETAILS_WIDTH,
+        }
+    }
+}
 
 /// Read-only power / sampling / cgroup summary for the status bar (R1-I10..I12).
 ///
@@ -139,6 +173,11 @@ struct DiskRow {
     percent: f32,
 }
 
+struct SummaryCache {
+    generation: u64,
+    summary: Arc<Summary>,
+}
+
 /// Native application state.
 pub struct TaskManagerApp {
     dashboard: Dashboard,
@@ -162,6 +201,8 @@ pub struct TaskManagerApp {
     focus_handle: FocusHandle,
     demo_mode: bool,
     redact: bool,
+    /// Cached overview/status summary keyed by `Dashboard::summary_generation()`.
+    summary_cache: Option<SummaryCache>,
     /// The native probe could not be created: no synthetic data is substituted,
     /// the persistent startup error stays visible and sampling is suppressed so
     /// a transient "probe is not available" message cannot replace it (R3-S02B).
@@ -260,6 +301,7 @@ impl TaskManagerApp {
             focus_handle: cx.focus_handle(),
             demo_mode,
             redact,
+            summary_cache: None,
             probe_unavailable: had_startup_error,
         }
     }
@@ -757,95 +799,11 @@ impl TaskManagerApp {
     /// Returns a display string with local identifiers redacted when
     /// `--redact` / `TM_REDACT=1` is active (used for public screenshots).
     fn display(&self, value: &str) -> String {
-        if self.redact {
-            let hostname = self
-                .dashboard
-                .snapshot()
-                .and_then(|snapshot| snapshot.hostname.clone())
-                .unwrap_or_default();
-            redact_text(value, &hostname)
-        } else {
-            value.to_string()
-        }
+        display_for_dashboard(&self.dashboard, self.redact, value)
     }
 
-    fn summary(&self) -> Summary {
-        let snapshot = self.dashboard.snapshot();
-        let cpu_history = self
-            .dashboard
-            .history()
-            .cpu_percent
-            .iter()
-            .copied()
-            .collect();
-        let mem_history = self
-            .dashboard
-            .history()
-            .memory_percent
-            .iter()
-            .copied()
-            .collect();
-        let rx_history = self
-            .dashboard
-            .history()
-            .network_rx_rate
-            .iter()
-            .map(|&value| value as f32)
-            .collect();
-        let tx_history = self
-            .dashboard
-            .history()
-            .network_tx_rate
-            .iter()
-            .map(|&value| value as f32)
-            .collect();
-        Summary {
-            cpu_total: snapshot.map(|s| s.cpu.total_percent).unwrap_or(0.0),
-            cores: snapshot
-                .map(|s| s.cpu.per_core_percent.clone())
-                .unwrap_or_default(),
-            load: snapshot.map(|s| s.cpu.load_average).unwrap_or([0.0; 3]),
-            uptime_secs: snapshot.map(|s| s.cpu.uptime_secs).unwrap_or(0),
-            frequency_mhz: snapshot.and_then(|s| s.cpu.frequency_mhz),
-            mem_used: snapshot.map(|s| s.memory.used_bytes).unwrap_or(0),
-            mem_total: snapshot.map(|s| s.memory.total_bytes).unwrap_or(0),
-            mem_percent: snapshot.map(|s| s.memory.used_percent()).unwrap_or(0.0),
-            swap_used: snapshot.map(|s| s.memory.swap_used_bytes).unwrap_or(0),
-            swap_total: snapshot.map(|s| s.memory.swap_total_bytes).unwrap_or(0),
-            swap_percent: snapshot
-                .map(|s| s.memory.swap_used_percent())
-                .unwrap_or(0.0),
-            rx_rate: self.dashboard.network_rates().0,
-            tx_rate: self.dashboard.network_rates().1,
-            process_count: snapshot.map(|s| s.process_count()).unwrap_or(0),
-            visible_count: self.dashboard.visible_count(),
-            hostname: snapshot
-                .and_then(|s| s.hostname.clone())
-                .map(|host| self.display(&host))
-                .unwrap_or_else(|| "—".to_string()),
-            kernel: snapshot
-                .and_then(|s| s.kernel_version.clone())
-                .unwrap_or_else(|| "—".to_string()),
-            sampled_at: snapshot.map(|s| s.sampled_at),
-            paused: self.dashboard.paused(),
-            interval_ms: self.dashboard.interval().as_millis() as u64,
-            disks: snapshot
-                .map(|s| {
-                    s.disks
-                        .iter()
-                        .take(2)
-                        .map(|disk| DiskRow {
-                            mount: self.display(&disk.mount_point),
-                            percent: disk.used_percent(),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            cpu_history,
-            mem_history,
-            rx_history,
-            tx_history,
-        }
+    fn summary(&mut self) -> Arc<Summary> {
+        cached_summary(&mut self.summary_cache, &self.dashboard, self.redact)
     }
 
     fn top_bar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Div {
@@ -857,8 +815,10 @@ impl TaskManagerApp {
             palette().blue
         };
         h_flex()
+            .flex_wrap()
             .items_center()
             .justify_between()
+            .gap_2()
             .px_4()
             .py_2()
             .bg(rgb(palette().mantle))
@@ -866,10 +826,12 @@ impl TaskManagerApp {
             .border_color(rgb(palette().surface))
             .child(
                 h_flex()
+                    .min_w_0()
                     .items_center()
                     .gap_3()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_lg()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(palette().text))
@@ -877,6 +839,8 @@ impl TaskManagerApp {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
                             .child(format!("{} · {}", summary.hostname, summary.kernel)),
@@ -887,6 +851,7 @@ impl TaskManagerApp {
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_2()
                     .child(action_button(
@@ -944,7 +909,7 @@ impl TaskManagerApp {
             )
     }
 
-    fn overview(&self, summary: &Summary) -> Div {
+    fn overview(&self, summary: &Summary, layout: ResponsiveLayout) -> Div {
         let max_rate = summary
             .rx_history
             .iter()
@@ -963,10 +928,13 @@ impl TaskManagerApp {
                 .gap_2()
                 .child(
                     h_flex()
+                        .min_w_0()
+                        .gap_1()
                         .items_end()
                         .justify_between()
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(on_fill_text_color(
@@ -977,6 +945,8 @@ impl TaskManagerApp {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .text_color(rgb(on_fill_text_color(
                                     palette().muted,
@@ -1011,7 +981,7 @@ impl TaskManagerApp {
                         )),
                 ),
         )
-        .h(px(200.0))
+        .h(px(OVERVIEW_CARD_HEIGHT))
         .flex_1()
         .min_w_0();
 
@@ -1022,10 +992,13 @@ impl TaskManagerApp {
                 .gap_2()
                 .child(
                     h_flex()
+                        .min_w_0()
+                        .gap_1()
                         .items_end()
                         .justify_between()
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xl()
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(on_fill_text_color(
@@ -1036,6 +1009,8 @@ impl TaskManagerApp {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .text_color(rgb(on_fill_text_color(
                                     palette().muted,
@@ -1053,14 +1028,21 @@ impl TaskManagerApp {
                 ))
                 .child(
                     h_flex()
+                        .min_w_0()
+                        .gap_1()
                         .justify_between()
                         .text_xs()
                         .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
-                        .child("スワップ")
-                        .child(format::format_used_of_total(
-                            summary.swap_used,
-                            summary.swap_total,
-                        )),
+                        .child(div().flex_shrink_0().child("スワップ"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format::format_used_of_total(
+                                    summary.swap_used,
+                                    summary.swap_total,
+                                )),
+                        ),
                 )
                 .child(metric_bar(summary.swap_percent, palette().peach))
                 .child(sparkline(
@@ -1081,7 +1063,7 @@ impl TaskManagerApp {
                         )),
                 ),
         )
-        .h(px(200.0))
+        .h(px(OVERVIEW_CARD_HEIGHT))
         .flex_1()
         .min_w_0();
 
@@ -1150,7 +1132,7 @@ impl TaskManagerApp {
                     14.0,
                 )),
         )
-        .h(px(200.0))
+        .h(px(OVERVIEW_CARD_HEIGHT))
         .flex_1()
         .min_w_0();
 
@@ -1162,11 +1144,13 @@ impl TaskManagerApp {
                     .gap_1()
                     .child(
                         h_flex()
+                            .min_w_0()
+                            .gap_1()
                             .justify_between()
                             .text_xs()
                             .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
-                            .child(disk.mount.clone())
-                            .child(format!("{:.0}%", disk.percent)),
+                            .child(div().min_w_0().truncate().child(disk.mount.clone()))
+                            .child(div().flex_shrink_0().child(format!("{:.0}%", disk.percent))),
                     )
                     .child(metric_bar(disk.percent, usage_color(disk.percent)))
             })
@@ -1210,19 +1194,45 @@ impl TaskManagerApp {
         }
 
         let system_card = card("システム", palette().green, system_body)
-            .h(px(200.0))
+            .h(px(OVERVIEW_CARD_HEIGHT))
             .flex_1()
             .min_w_0();
 
-        h_flex().gap_3().px_4().py_3().items_start().children(vec![
-            cpu_card,
-            memory_card,
-            network_card,
-            system_card,
-        ])
+        if layout.overview_columns <= 2 {
+            v_flex()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(cpu_card)
+                        .child(memory_card),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(network_card)
+                        .child(system_card),
+                )
+        } else {
+            h_flex().gap_3().px_4().py_3().items_start().children(vec![
+                cpu_card,
+                memory_card,
+                network_card,
+                system_card,
+            ])
+        }
     }
 
-    fn toolbar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Div {
+    fn toolbar(
+        &mut self,
+        summary: &Summary,
+        layout: ResponsiveLayout,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let editing = self.filter_editing;
         let sort = self.dashboard.sort_spec();
         let active_interval = self.dashboard.interval();
@@ -1274,7 +1284,7 @@ impl TaskManagerApp {
             .flex()
             .items_center()
             .gap_2()
-            .w(px(300.0))
+            .w(px(layout.filter_box_width))
             .h(px(30.0))
             .px_3()
             .rounded_md()
@@ -1373,6 +1383,7 @@ impl TaskManagerApp {
         }
 
         h_flex()
+            .flex_wrap()
             .items_center()
             .gap_3()
             .px_4()
@@ -1742,7 +1753,7 @@ impl TaskManagerApp {
         )
     }
 
-    fn details_panel(&mut self, cx: &mut Context<Self>) -> Div {
+    fn details_panel(&mut self, layout: ResponsiveLayout, cx: &mut Context<Self>) -> Div {
         let selected = self.dashboard.selected_process().cloned();
         let platform = self.dashboard.platform_info();
         let supports_control = platform.supports_process_control;
@@ -2000,7 +2011,8 @@ impl TaskManagerApp {
             }
         }
         v_flex()
-            .w(px(DETAILS_WIDTH))
+            .w(px(layout.details_width))
+            .flex_shrink_0()
             .h_full()
             .bg(rgb(palette().mantle))
             .border_1()
@@ -2018,11 +2030,11 @@ impl TaskManagerApp {
             )
     }
 
-    fn main_area(&mut self, cx: &mut Context<Self>) -> Div {
+    fn main_area(&mut self, layout: ResponsiveLayout, cx: &mut Context<Self>) -> Div {
         let header = self.table_header(cx);
         let list = self.process_list(cx);
         let details = if self.dashboard.details_visible() {
-            Some(self.details_panel(cx))
+            Some(self.details_panel(layout, cx))
         } else {
             None
         };
@@ -2479,12 +2491,13 @@ impl EntityInputHandler for TaskManagerApp {
 }
 
 impl Render for TaskManagerApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = responsive_layout(f32::from(window.viewport_size().width));
         let summary = self.summary();
         let top = self.top_bar(&summary, cx);
-        let overview = self.overview(&summary);
-        let toolbar = self.toolbar(&summary, cx);
-        let main = self.main_area(cx);
+        let overview = self.overview(&summary, layout);
+        let toolbar = self.toolbar(&summary, layout, cx);
+        let main = self.main_area(layout, cx);
         let status = self.status_bar(&summary);
         let dialog = self.kill_dialog(cx);
         let help = self.help_overlay(cx);
@@ -2548,21 +2561,130 @@ fn status_color(status: ProcessStatus) -> u32 {
     }
 }
 
+/// Process-lifetime cache of `HOME` and `USER`/`LOGNAME` used by redaction.
+///
+/// Reading the environment once avoids repeated `std::env::var` lookups across
+/// every redacted cell, overview field and export call.
+static REDACTION_ENV: OnceLock<(String, String)> = OnceLock::new();
+
+pub(crate) fn cached_redaction_env() -> &'static (String, String) {
+    REDACTION_ENV.get_or_init(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default();
+        (home, user)
+    })
+}
+
 /// Replaces local identifiers with generic values for public screenshots.
 ///
 /// The rules are shared with the agent's `--redact` snapshot endpoint so the
 /// native UI and the JSON evidence hide the same set of identifiers.
 fn redact_text(text: &str, hostname: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let user = std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_default();
+    let (home, user) = cached_redaction_env();
     let ids = tm_core::redact::RedactionIdentifiers {
-        home: &home,
-        user: &user,
+        home,
+        user,
         hostname,
     };
     tm_core::redact::redact_text(text, &ids)
+}
+
+fn display_for_dashboard(dashboard: &Dashboard, redact: bool, value: &str) -> String {
+    if redact {
+        let hostname = dashboard
+            .snapshot()
+            .and_then(|snapshot| snapshot.hostname.as_deref())
+            .unwrap_or("");
+        redact_text(value, hostname)
+    } else {
+        value.to_string()
+    }
+}
+
+fn build_summary(dashboard: &Dashboard, redact: bool) -> Summary {
+    let snapshot = dashboard.snapshot();
+    let cpu_history = dashboard.history().cpu_percent.iter().copied().collect();
+    let mem_history = dashboard.history().memory_percent.iter().copied().collect();
+    let rx_history = dashboard
+        .history()
+        .network_rx_rate
+        .iter()
+        .map(|&value| value as f32)
+        .collect();
+    let tx_history = dashboard
+        .history()
+        .network_tx_rate
+        .iter()
+        .map(|&value| value as f32)
+        .collect();
+    Summary {
+        cpu_total: snapshot.map(|s| s.cpu.total_percent).unwrap_or(0.0),
+        cores: snapshot
+            .map(|s| s.cpu.per_core_percent.clone())
+            .unwrap_or_default(),
+        load: snapshot.map(|s| s.cpu.load_average).unwrap_or([0.0; 3]),
+        uptime_secs: snapshot.map(|s| s.cpu.uptime_secs).unwrap_or(0),
+        frequency_mhz: snapshot.and_then(|s| s.cpu.frequency_mhz),
+        mem_used: snapshot.map(|s| s.memory.used_bytes).unwrap_or(0),
+        mem_total: snapshot.map(|s| s.memory.total_bytes).unwrap_or(0),
+        mem_percent: snapshot.map(|s| s.memory.used_percent()).unwrap_or(0.0),
+        swap_used: snapshot.map(|s| s.memory.swap_used_bytes).unwrap_or(0),
+        swap_total: snapshot.map(|s| s.memory.swap_total_bytes).unwrap_or(0),
+        swap_percent: snapshot
+            .map(|s| s.memory.swap_used_percent())
+            .unwrap_or(0.0),
+        rx_rate: dashboard.network_rates().0,
+        tx_rate: dashboard.network_rates().1,
+        process_count: snapshot.map(|s| s.process_count()).unwrap_or(0),
+        visible_count: dashboard.visible_count(),
+        hostname: snapshot
+            .and_then(|s| s.hostname.as_deref())
+            .map(|host| display_for_dashboard(dashboard, redact, host))
+            .unwrap_or_else(|| "—".to_string()),
+        kernel: snapshot
+            .and_then(|s| s.kernel_version.clone())
+            .unwrap_or_else(|| "—".to_string()),
+        sampled_at: snapshot.map(|s| s.sampled_at),
+        paused: dashboard.paused(),
+        interval_ms: dashboard.interval().as_millis() as u64,
+        disks: snapshot
+            .map(|s| {
+                s.disks
+                    .iter()
+                    .take(2)
+                    .map(|disk| DiskRow {
+                        mount: display_for_dashboard(dashboard, redact, &disk.mount_point),
+                        percent: disk.used_percent(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        cpu_history,
+        mem_history,
+        rx_history,
+        tx_history,
+    }
+}
+
+fn cached_summary(
+    cache: &mut Option<SummaryCache>,
+    dashboard: &Dashboard,
+    redact: bool,
+) -> Arc<Summary> {
+    let generation = dashboard.summary_generation();
+    if let Some(entry) = cache.as_ref() {
+        if entry.generation == generation {
+            return Arc::clone(&entry.summary);
+        }
+    }
+    let summary = Arc::new(build_summary(dashboard, redact));
+    *cache = Some(SummaryCache {
+        generation,
+        summary: Arc::clone(&summary),
+    });
+    summary
 }
 
 fn now_unix_secs() -> u64 {
@@ -2684,12 +2806,17 @@ mod tests {
     // attribute macro that would shadow the built-in `#[test]` if `super::*`
     // were imported here.
     use super::{
-        cgroup_group_text, dialog_command, init_native_visibility, key_action, power_summary_text,
-        signal_enabled, startup_window_visibility, BackendInit, KeyAction,
+        cached_redaction_env, cached_summary, cgroup_group_text, dialog_command,
+        init_native_visibility, key_action, power_summary_text, redact_text, responsive_layout,
+        signal_enabled, startup_window_visibility, BackendInit, KeyAction, SummaryCache,
+        DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
+        OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::Modifiers;
+    use std::sync::Arc;
     use std::time::Duration;
-    use tm_core::{PlatformInfo, Signal, WindowVisibility};
+    use tm_core::demo::DemoProbe;
+    use tm_core::{PlatformInfo, Signal, SystemProbe, WindowVisibility};
     use tm_viewmodel::{Command, Dashboard, DEFAULT_REFRESH_INTERVAL};
 
     fn plain() -> Modifiers {
@@ -3196,5 +3323,64 @@ mod tests {
         dashboard.set_window_visibility(WindowVisibility::Visible);
         assert!(dashboard.apply(command).is_empty());
         assert_eq!(dashboard.window_visibility(), WindowVisibility::Hidden);
+    }
+
+    #[test]
+    fn summary_cache_reuses_arc_until_generation_advances() {
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        let mut probe = DemoProbe::new();
+        dashboard.ingest(probe.sample().expect("demo snapshot 1"));
+
+        let mut cache: Option<SummaryCache> = None;
+        let first = cached_summary(&mut cache, &dashboard, false);
+        let second = cached_summary(&mut cache, &dashboard, false);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "unchanged generation must reuse the cached Summary allocation"
+        );
+
+        // Selection and details toggles must not invalidate the Summary cache.
+        dashboard.apply(Command::SelectRelative(1));
+        dashboard.apply(Command::ToggleDetails);
+        let third = cached_summary(&mut cache, &dashboard, false);
+        assert!(Arc::ptr_eq(&first, &third));
+
+        // Changing interval invalidates the cache and reflects the new interval.
+        dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
+        let fourth = cached_summary(&mut cache, &dashboard, false);
+        assert!(!Arc::ptr_eq(&first, &fourth));
+        assert_eq!(fourth.interval_ms, 2_000);
+
+        // A new snapshot invalidates the cache again.
+        dashboard.ingest(probe.sample().expect("demo snapshot 2"));
+        let fifth = cached_summary(&mut cache, &dashboard, false);
+        assert!(!Arc::ptr_eq(&fourth, &fifth));
+    }
+
+    #[test]
+    fn cached_redaction_env_returns_stable_reference_and_masks_hostname() {
+        let first = cached_redaction_env();
+        let second = cached_redaction_env();
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(redact_text("workstation-01", "workstation-01"), "host");
+    }
+
+    #[test]
+    fn responsive_layout_uses_260px_cards_and_adapts_for_narrow_viewports() {
+        assert_eq!(OVERVIEW_CARD_HEIGHT, 260.0);
+
+        let wide = responsive_layout(1440.0);
+        assert_eq!(wide.overview_columns, 4);
+        assert_eq!(wide.filter_box_width, FILTER_BOX_WIDTH);
+        assert_eq!(wide.details_width, DETAILS_WIDTH);
+
+        let zero = responsive_layout(0.0);
+        assert_eq!(zero.overview_columns, 4);
+
+        let narrow = responsive_layout(800.0);
+        assert_eq!(narrow.overview_columns, 2);
+        assert_eq!(narrow.filter_box_width, NARROW_FILTER_BOX_WIDTH);
+        assert!(narrow.details_width >= MIN_DETAILS_WIDTH);
+        assert!(narrow.details_width < DETAILS_WIDTH);
     }
 }

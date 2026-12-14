@@ -530,6 +530,11 @@ pub struct Dashboard {
     /// status or become the network baseline.
     last_ingested_at: Option<Timestamp>,
     network_rates: (u64, u64),
+    /// Monotonic counter incremented whenever any field projected into a shell
+    /// summary/overview changes (snapshot ingestion, visible row count, pause
+    /// state, or refresh interval). Shells can key cached summaries on this ID
+    /// so pure UI repaints skip redundant allocations and redaction.
+    summary_generation: u64,
 }
 
 impl Dashboard {
@@ -561,12 +566,27 @@ impl Dashboard {
             last_network_interfaces: HashSet::new(),
             last_ingested_at: None,
             network_rates: (0, 0),
+            summary_generation: 0,
         }
     }
 
     /// Backend description.
     pub fn platform_info(&self) -> &PlatformInfo {
         &self.platform
+    }
+
+    /// Monotonic generation ID for summary/overview state.
+    ///
+    /// Advances whenever a snapshot is ingested, the visible row count changes,
+    /// the pause state flips, or the refresh interval changes. Pure interaction
+    /// updates (selection, details toggle, sort order with unchanged row count)
+    /// leave this value unchanged so shells can reuse a cached summary.
+    pub fn summary_generation(&self) -> u64 {
+        self.summary_generation
+    }
+
+    fn bump_summary_generation(&mut self) {
+        self.summary_generation = self.summary_generation.wrapping_add(1);
     }
 
     /// Latest snapshot, if one has been ingested.
@@ -894,7 +914,11 @@ impl Dashboard {
                 Vec::new()
             }
             Command::SetInterval(interval) => {
-                self.interval = clamp_interval(interval);
+                let clamped = clamp_interval(interval);
+                if self.interval != clamped {
+                    self.interval = clamped;
+                    self.bump_summary_generation();
+                }
                 Vec::new()
             }
             Command::SetWindowVisibility(visibility) => {
@@ -902,7 +926,10 @@ impl Dashboard {
                 Vec::new()
             }
             Command::SetPaused(paused) => {
-                self.paused = paused;
+                if self.paused != paused {
+                    self.paused = paused;
+                    self.bump_summary_generation();
+                }
                 // A persistent startup/configuration notice must survive a
                 // pause/resume cycle (R24 history review).
                 let notice_persistent = self.status.as_ref().is_some_and(|s| s.persistent);
@@ -982,6 +1009,7 @@ impl Dashboard {
             // not clear it (R23 regression from R21/R22 interaction).
             return;
         }
+        let generation_before = self.summary_generation;
         // An asynchronous sampler can deliver an older sample after a newer
         // one. Compare against the high-water mark rather than the last stored
         // `snapshot`: a repeated late arrival must not be able to walk the mark
@@ -1101,6 +1129,9 @@ impl Dashboard {
                     self.selected_cpu_history.push(cpu);
                 }
             }
+        }
+        if self.summary_generation == generation_before {
+            self.bump_summary_generation();
         }
     }
 
@@ -1249,10 +1280,14 @@ impl Dashboard {
     }
 
     fn recompute_visible(&mut self) {
+        let previous_visible_count = self.visible.len();
         let Some(snapshot) = &self.snapshot else {
             self.visible.clear();
             self.visible_depths.clear();
             self.visible_has_children.clear();
+            if previous_visible_count != 0 {
+                self.bump_summary_generation();
+            }
             return;
         };
         let base = filter_and_sort(&snapshot.processes, &self.filter, self.sort);
@@ -1265,6 +1300,9 @@ impl Dashboard {
             self.visible = base;
             self.visible_depths = vec![0; self.visible.len()];
             self.visible_has_children = vec![false; self.visible.len()];
+        }
+        if self.visible.len() != previous_visible_count {
+            self.bump_summary_generation();
         }
         self.ensure_selection_visible();
         self.sync_selection_hint();
@@ -3064,5 +3102,56 @@ mod tests {
         // The next current sample resumes appending normally.
         dashboard.ingest(demo_snapshot(4));
         assert_eq!(dashboard.selected_cpu_values().len(), 3);
+    }
+
+    #[test]
+    fn summary_generation_advances_only_on_summary_relevant_changes() {
+        let mut dashboard = dashboard();
+        assert_eq!(dashboard.summary_generation(), 0);
+
+        // Ingesting a snapshot advances the generation by 1.
+        dashboard.ingest(demo_snapshot(0));
+        let gen_after_first = dashboard.summary_generation();
+        assert_eq!(gen_after_first, 1);
+
+        // Pure UI interactions that do not alter summary fields keep the ID stable.
+        dashboard.apply(Command::SelectRelative(1));
+        dashboard.apply(Command::ToggleDetails);
+        dashboard.apply(Command::SetWindowVisibility(WindowVisibility::Hidden));
+        dashboard.apply(Command::SetSortKey(SortKey::Memory));
+        dashboard.apply(Command::SetInterval(DEFAULT_REFRESH_INTERVAL));
+        dashboard.apply(Command::SetPaused(false));
+        assert_eq!(dashboard.summary_generation(), gen_after_first);
+
+        // Changing interval advances the generation once; repeating the same value does not.
+        dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
+        let gen_after_interval = dashboard.summary_generation();
+        assert_eq!(gen_after_interval, gen_after_first + 1);
+        dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
+        assert_eq!(dashboard.summary_generation(), gen_after_interval);
+
+        // Filtering that changes visible_count advances the generation; clearing restores and advances.
+        dashboard.apply(Command::SetFilterText(
+            "definitely-no-such-process-xyz".into(),
+        ));
+        let gen_after_filter = dashboard.summary_generation();
+        assert_eq!(gen_after_filter, gen_after_interval + 1);
+        dashboard.apply(Command::ClearFilter);
+        let gen_after_clear = dashboard.summary_generation();
+        assert_eq!(gen_after_clear, gen_after_filter + 1);
+
+        // Pausing advances the generation, and a paused ingest is ignored without advancing.
+        dashboard.apply(Command::SetPaused(true));
+        let gen_after_pause = dashboard.summary_generation();
+        assert_eq!(gen_after_pause, gen_after_clear + 1);
+        dashboard.ingest(demo_snapshot(1));
+        assert_eq!(dashboard.summary_generation(), gen_after_pause);
+
+        // Resuming and ingesting advance the generation again.
+        dashboard.apply(Command::SetPaused(false));
+        let gen_after_resume = dashboard.summary_generation();
+        assert_eq!(gen_after_resume, gen_after_pause + 1);
+        dashboard.ingest(demo_snapshot(2));
+        assert_eq!(dashboard.summary_generation(), gen_after_resume + 1);
     }
 }

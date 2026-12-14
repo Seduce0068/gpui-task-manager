@@ -78,6 +78,38 @@ const ROW_MENU_MARGIN: f32 = 8.0;
 /// 絞り込み欄の固定幅。CDP 検証のフォールバック座標（ROOT_PAD + 170）が
 /// この中に収まる前提なので、プリセット行を追加しても変更しない。
 const FILTER_BOX_WIDTH: f32 = 340.0;
+/// 狭いビューポートで概要カードを 2×2 に折り返し、検索欄と詳細パネルを
+/// 縮小するしきい値。1440×1000 の既定 CDP 幾何には影響しない。
+const NARROW_VIEWPORT_WIDTH: f32 = 960.0;
+const NARROW_FILTER_BOX_WIDTH: f32 = 220.0;
+const MIN_DETAILS_WIDTH: f32 = 240.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WebResponsiveLayout {
+    narrow: bool,
+    overview_columns: usize,
+    filter_box_width: f32,
+    details_width: f32,
+}
+
+fn web_responsive_layout(viewport_width: f32) -> WebResponsiveLayout {
+    let narrow = viewport_width > 0.0 && viewport_width < NARROW_VIEWPORT_WIDTH;
+    if narrow {
+        WebResponsiveLayout {
+            narrow: true,
+            overview_columns: 2,
+            filter_box_width: NARROW_FILTER_BOX_WIDTH,
+            details_width: (viewport_width * 0.34).clamp(MIN_DETAILS_WIDTH, DETAILS_WIDTH),
+        }
+    } else {
+        WebResponsiveLayout {
+            narrow: false,
+            overview_columns: 4,
+            filter_box_width: FILTER_BOX_WIDTH,
+            details_width: DETAILS_WIDTH,
+        }
+    }
+}
 
 /// Screen-reader-only status node mirrored into the DOM on wasm. The canvas
 /// itself carries no semantics, so this is the browser-side `aria-live`
@@ -1083,7 +1115,7 @@ impl TaskManagerApp {
 
     // -------------------------------------------------------------- overview
 
-    fn overview(&self) -> Div {
+    fn overview(&self, layout: WebResponsiveLayout) -> Div {
         let snapshot = self.dashboard.snapshot();
         let history = self.dashboard.history();
 
@@ -1153,10 +1185,13 @@ impl TaskManagerApp {
                 ))
                 .child(
                     h_flex()
+                        .min_w_0()
+                        .gap_1()
                         .justify_between()
                         .items_end()
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xl()
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(rgb(on_fill_text_color(
@@ -1167,6 +1202,8 @@ impl TaskManagerApp {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .text_color(rgb(on_fill_text_color(
                                     palette().muted,
@@ -1224,10 +1261,13 @@ impl TaskManagerApp {
                 ))
                 .child(
                     h_flex()
+                        .min_w_0()
+                        .gap_1()
                         .justify_between()
                         .items_end()
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xl()
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(rgb(on_fill_text_color(
@@ -1238,6 +1278,8 @@ impl TaskManagerApp {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .text_color(rgb(on_fill_text_color(
                                     palette().muted,
@@ -1254,11 +1296,18 @@ impl TaskManagerApp {
                 ))
                 .child(
                     h_flex()
+                        .min_w_0()
+                        .gap_1()
                         .justify_between()
                         .text_xs()
                         .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
-                        .child("スワップ")
-                        .child(format::format_used_of_total(swap_used, swap_total)),
+                        .child(div().flex_shrink_0().child("スワップ"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(format::format_used_of_total(swap_used, swap_total)),
+                        ),
                 )
                 .child(accessible_metric_bar(
                     "swap-usage-bar",
@@ -1394,14 +1443,16 @@ impl TaskManagerApp {
                         .gap_1()
                         .child(
                             h_flex()
+                                .min_w_0()
+                                .gap_1()
                                 .justify_between()
                                 .text_xs()
                                 .text_color(rgb(on_fill_text_color(
                                     palette().muted,
                                     palette().mantle,
                                 )))
-                                .child(mount.clone())
-                                .child(format!("{percent:.0}%")),
+                                .child(div().min_w_0().truncate().child(mount.clone()))
+                                .child(div().flex_shrink_0().child(format!("{percent:.0}%"))),
                         )
                         .child(accessible_metric_bar(
                             ("disk-usage-bar", index),
@@ -1445,15 +1496,37 @@ impl TaskManagerApp {
                 "システム概要、ホスト {hostname}、プロセス {process_count} 件"
             ));
 
-        div()
-            .flex()
-            .gap_3()
-            .h(px(OVERVIEW_HEIGHT))
-            .flex_shrink_0()
-            .child(cpu_card)
-            .child(memory_card)
-            .child(network_card)
-            .child(system_card)
+        if layout.overview_columns <= 2 {
+            v_flex()
+                .gap_3()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .h(px(OVERVIEW_HEIGHT))
+                        .child(cpu_card)
+                        .child(memory_card),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .h(px(OVERVIEW_HEIGHT))
+                        .child(network_card)
+                        .child(system_card),
+                )
+        } else {
+            div()
+                .flex()
+                .gap_3()
+                .h(px(OVERVIEW_HEIGHT))
+                .flex_shrink_0()
+                .child(cpu_card)
+                .child(memory_card)
+                .child(network_card)
+                .child(system_card)
+        }
     }
 
     // --------------------------------------------------------------- toolbar
@@ -1492,7 +1565,7 @@ impl TaskManagerApp {
             .children(chips)
     }
 
-    fn toolbar(&self, focused: bool, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, focused: bool, layout: WebResponsiveLayout, cx: &mut Context<Self>) -> Div {
         // 表示は「確定前 + 変換中 + 確定後」の 3 分割。IME 変換中の文字列は
         // 青 + 下線で見せ、Dashboard の絞り込みにはまだ渡さない。
         let (before, composing, after) = self.filter_input.display_parts();
@@ -1588,7 +1661,7 @@ impl TaskManagerApp {
             .flex()
             .items_center()
             .gap_2()
-            .w(px(FILTER_BOX_WIDTH))
+            .w(px(layout.filter_box_width))
             .h(px(30.0))
             .px_3()
             .rounded_md()
@@ -1632,148 +1705,145 @@ impl TaskManagerApp {
                     .child(hint),
             );
 
-        h_flex()
-            .justify_between()
-            .h(px(TOOLBAR_HEIGHT))
-            .flex_shrink_0()
-            .child(filter_box)
-            .child(self.filter_preset_chips(cx))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("sort-indicator")
-                            .role(Role::Label)
-                            .aria_label(format!(
-                                "ソート: {} {}",
-                                sort.key.label(),
-                                a11y_sort_direction(sort.direction)
-                            ))
-                            .text_xs()
-                            .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
-                            .child(format!(
-                                "ソート: {} {}",
-                                sort.key.label(),
-                                sort.direction.arrow()
-                            )),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(on_fill_text_color(
-                                        palette().dim,
-                                        palette().base,
-                                    )))
-                                    .child("更新間隔"),
-                            )
-                            .children(interval_buttons),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-tree-web")
-                            .role(Role::Button)
-                            .aria_label("ツリービューを切り替える")
-                            .aria_toggled(if self.dashboard.tree_view() {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_xs()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(rgb(palette().surface))
-                            .bg(rgb(if self.dashboard.tree_view() {
-                                palette().surface
-                            } else {
-                                palette().mantle
-                            }))
-                            .text_color(rgb(if self.dashboard.tree_view() {
-                                filled_button_text_color(palette().blue, palette().surface)
-                            } else {
-                                on_fill_text_color(palette().muted, palette().mantle)
-                            }))
-                            .hover(|style| {
-                                style
-                                    .bg(rgb(palette().surface))
-                                    .text_color(rgb(palette().text))
-                            })
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.focus_handle.focus(window, cx);
-                                this.handle_command(Command::ToggleTreeView, cx);
-                            }))
-                            .child(if self.dashboard.tree_view() {
-                                "ツリー: ON"
-                            } else {
-                                "ツリー"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-details-web")
-                            .role(Role::Button)
-                            .aria_label("詳細パネルを切り替える")
-                            .aria_toggled(if self.dashboard.details_visible() {
-                                Toggled::True
-                            } else {
-                                Toggled::False
-                            })
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .text_xs()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(rgb(palette().surface))
-                            .bg(rgb(if self.dashboard.details_visible() {
-                                palette().surface
-                            } else {
-                                palette().mantle
-                            }))
-                            .text_color(rgb(if self.dashboard.details_visible() {
-                                filled_button_text_color(palette().blue, palette().surface)
-                            } else {
-                                on_fill_text_color(palette().muted, palette().mantle)
-                            }))
-                            .hover(|style| {
-                                style
-                                    .bg(rgb(palette().surface))
-                                    .text_color(rgb(palette().text))
-                            })
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.focus_handle.focus(window, cx);
-                                this.handle_command(Command::ToggleDetails, cx);
-                            }))
-                            .child("詳細"),
-                    )
-                    .child(
-                        div()
-                            .id("visible-count")
-                            .role(Role::Label)
-                            .aria_label(format!("表示 {} 件", self.dashboard.visible_count()))
-                            .text_xs()
-                            .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
-                            .child(format!("表示 {} 件", self.dashboard.visible_count())),
-                    )
-                    .child(self.export_button(ExportFormat::Csv, "export-csv-web", cx))
-                    .child(self.export_button(ExportFormat::Json, "export-json-web", cx)),
-            )
+        let bar = h_flex().justify_between().flex_shrink_0().child(filter_box);
+        let bar = if layout.narrow {
+            bar.flex_wrap().gap_2().min_h(px(TOOLBAR_HEIGHT))
+        } else {
+            bar.h(px(TOOLBAR_HEIGHT))
+        };
+        bar.child(self.filter_preset_chips(cx)).child(
+            h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .id("sort-indicator")
+                        .role(Role::Label)
+                        .aria_label(format!(
+                            "ソート: {} {}",
+                            sort.key.label(),
+                            a11y_sort_direction(sort.direction)
+                        ))
+                        .text_xs()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
+                        .child(format!(
+                            "ソート: {} {}",
+                            sort.key.label(),
+                            sort.direction.arrow()
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(on_fill_text_color(palette().dim, palette().base)))
+                                .child("更新間隔"),
+                        )
+                        .children(interval_buttons),
+                )
+                .child(
+                    div()
+                        .id("toggle-tree-web")
+                        .role(Role::Button)
+                        .aria_label("ツリービューを切り替える")
+                        .aria_toggled(if self.dashboard.tree_view() {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(rgb(palette().surface))
+                        .bg(rgb(if self.dashboard.tree_view() {
+                            palette().surface
+                        } else {
+                            palette().mantle
+                        }))
+                        .text_color(rgb(if self.dashboard.tree_view() {
+                            filled_button_text_color(palette().blue, palette().surface)
+                        } else {
+                            on_fill_text_color(palette().muted, palette().mantle)
+                        }))
+                        .hover(|style| {
+                            style
+                                .bg(rgb(palette().surface))
+                                .text_color(rgb(palette().text))
+                        })
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.handle_command(Command::ToggleTreeView, cx);
+                        }))
+                        .child(if self.dashboard.tree_view() {
+                            "ツリー: ON"
+                        } else {
+                            "ツリー"
+                        }),
+                )
+                .child(
+                    div()
+                        .id("toggle-details-web")
+                        .role(Role::Button)
+                        .aria_label("詳細パネルを切り替える")
+                        .aria_toggled(if self.dashboard.details_visible() {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(rgb(palette().surface))
+                        .bg(rgb(if self.dashboard.details_visible() {
+                            palette().surface
+                        } else {
+                            palette().mantle
+                        }))
+                        .text_color(rgb(if self.dashboard.details_visible() {
+                            filled_button_text_color(palette().blue, palette().surface)
+                        } else {
+                            on_fill_text_color(palette().muted, palette().mantle)
+                        }))
+                        .hover(|style| {
+                            style
+                                .bg(rgb(palette().surface))
+                                .text_color(rgb(palette().text))
+                        })
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.handle_command(Command::ToggleDetails, cx);
+                        }))
+                        .child("詳細"),
+                )
+                .child(
+                    div()
+                        .id("visible-count")
+                        .role(Role::Label)
+                        .aria_label(format!("表示 {} 件", self.dashboard.visible_count()))
+                        .text_xs()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
+                        .child(format!("表示 {} 件", self.dashboard.visible_count())),
+                )
+                .child(self.export_button(ExportFormat::Csv, "export-csv-web", cx))
+                .child(self.export_button(ExportFormat::Json, "export-json-web", cx)),
+        )
     }
 
     // ------------------------------------------------------------- main area
 
-    fn main_area(&self, cx: &mut Context<Self>) -> Div {
+    fn main_area(&self, layout: WebResponsiveLayout, cx: &mut Context<Self>) -> Div {
         let details = self
             .dashboard
             .details_visible()
-            .then(|| self.details_panel());
+            .then(|| self.details_panel(layout));
         div()
             .flex()
             .gap_3()
@@ -2169,7 +2239,7 @@ impl TaskManagerApp {
         )
     }
 
-    fn details_panel(&self) -> Stateful<Div> {
+    fn details_panel(&self, layout: WebResponsiveLayout) -> Stateful<Div> {
         let selected = self.dashboard.selected_process().cloned();
         let now = self
             .dashboard
@@ -2268,7 +2338,7 @@ impl TaskManagerApp {
             .id("details-panel")
             .role(Role::Complementary)
             .aria_label("プロセス詳細パネル")
-            .w(px(DETAILS_WIDTH))
+            .w(px(layout.details_width))
             .h_full()
             .flex_shrink_0()
             .bg(rgb(palette().mantle))
@@ -2814,10 +2884,11 @@ impl EntityInputHandler for TaskManagerApp {
 impl Render for TaskManagerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
+        let layout = web_responsive_layout(f32::from(window.viewport_size().width));
         let header = self.header(cx);
-        let overview = self.overview();
-        let toolbar = self.toolbar(focused, cx);
-        let main_area = self.main_area(cx);
+        let overview = self.overview(layout);
+        let toolbar = self.toolbar(focused, layout, cx);
+        let main_area = self.main_area(layout, cx);
         let status_bar = self.status_bar();
         let row_menu = self.row_context_menu(cx);
 
@@ -4296,5 +4367,28 @@ mod tests {
         assert!(shell.contains(concat!("Command::", "SetWindowVisibility(")));
         assert!(shell.contains(concat!("dashboard.", "window_visibility()")));
         assert!(shell.contains(concat!("cx.", "notify()")));
+    }
+
+    #[test]
+    fn web_responsive_layout_preserves_desktop_geometry_and_adapts_when_narrow() {
+        // 1440x1000 desktop CDP viewport must keep exact legacy constants.
+        let desktop = web_responsive_layout(1440.0);
+        assert!(!desktop.narrow);
+        assert_eq!(desktop.overview_columns, 4);
+        assert_eq!(desktop.filter_box_width, FILTER_BOX_WIDTH);
+        assert_eq!(desktop.details_width, DETAILS_WIDTH);
+
+        // Zero/uninitialized viewport also keeps desktop defaults.
+        let zero = web_responsive_layout(0.0);
+        assert!(!zero.narrow);
+        assert_eq!(zero.overview_columns, 4);
+
+        // Narrow viewport switches overview to 2x2 and narrows filter/details.
+        let narrow = web_responsive_layout(800.0);
+        assert!(narrow.narrow);
+        assert_eq!(narrow.overview_columns, 2);
+        assert_eq!(narrow.filter_box_width, NARROW_FILTER_BOX_WIDTH);
+        assert!(narrow.details_width >= MIN_DETAILS_WIDTH);
+        assert!(narrow.details_width < DETAILS_WIDTH);
     }
 }
