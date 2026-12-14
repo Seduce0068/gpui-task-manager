@@ -27,8 +27,8 @@ sysinfo = { version = "0.40", default-features = false, features = [
 rustix = { version = "1.1", features = ["process"] }
 
 # windows-sys は Win32 の OpenProcess / GetProcessTimes / TerminateProcess /
-# CloseHandle の生 FFI。既存の推移依存と同じ 0.61 系に合わせ、必要な
+# CloseHandle の生 FFI。既存の推移依存と同じ 0.101 系に合わせ、必要な
 # feature だけを有効化する。呼び出しは lib.rs の windows_process
 # モジュールに隔離する（unsafe の例外範囲。crate 全体は deny）。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
