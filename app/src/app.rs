@@ -174,7 +174,7 @@ struct DiskRow {
 }
 
 struct SummaryCache {
-    generation: u64,
+    key: (u64, bool),
     summary: Arc<Summary>,
 }
 
@@ -201,7 +201,7 @@ pub struct TaskManagerApp {
     focus_handle: FocusHandle,
     demo_mode: bool,
     redact: bool,
-    /// Cached overview/status summary keyed by `Dashboard::summary_generation()`.
+    /// Cached overview/status summary keyed by `(Dashboard::summary_generation(), self.redact)`.
     summary_cache: Option<SummaryCache>,
     /// The native probe could not be created: no synthetic data is substituted,
     /// the persistent startup error stays visible and sampling is suppressed so
@@ -2567,14 +2567,17 @@ fn status_color(status: ProcessStatus) -> u32 {
 /// every redacted cell, overview field and export call.
 static REDACTION_ENV: OnceLock<(String, String)> = OnceLock::new();
 
+fn resolve_redaction_env(lookup: impl Fn(&str) -> Option<String>) -> (String, String) {
+    let home = lookup("HOME").unwrap_or_default();
+    let user = lookup("USER")
+        .filter(|value| !value.is_empty())
+        .or_else(|| lookup("LOGNAME").filter(|value| !value.is_empty()))
+        .unwrap_or_default();
+    (home, user)
+}
+
 pub(crate) fn cached_redaction_env() -> &'static (String, String) {
-    REDACTION_ENV.get_or_init(|| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("LOGNAME"))
-            .unwrap_or_default();
-        (home, user)
-    })
+    REDACTION_ENV.get_or_init(|| resolve_redaction_env(|key| std::env::var(key).ok()))
 }
 
 /// Replaces local identifiers with generic values for public screenshots.
@@ -2673,15 +2676,15 @@ fn cached_summary(
     dashboard: &Dashboard,
     redact: bool,
 ) -> Arc<Summary> {
-    let generation = dashboard.summary_generation();
+    let key = (dashboard.summary_generation(), redact);
     if let Some(entry) = cache.as_ref() {
-        if entry.generation == generation {
+        if entry.key == key {
             return Arc::clone(&entry.summary);
         }
     }
     let summary = Arc::new(build_summary(dashboard, redact));
     *cache = Some(SummaryCache {
-        generation,
+        key,
         summary: Arc::clone(&summary),
     });
     summary
@@ -2807,10 +2810,10 @@ mod tests {
     // were imported here.
     use super::{
         cached_redaction_env, cached_summary, cgroup_group_text, dialog_command,
-        init_native_visibility, key_action, power_summary_text, redact_text, responsive_layout,
-        signal_enabled, startup_window_visibility, BackendInit, KeyAction, SummaryCache,
-        DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
-        OVERVIEW_CARD_HEIGHT,
+        init_native_visibility, key_action, power_summary_text, redact_text, resolve_redaction_env,
+        responsive_layout, signal_enabled, startup_window_visibility, BackendInit, KeyAction,
+        SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
+        NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::Modifiers;
     use std::sync::Arc;
@@ -3382,5 +3385,96 @@ mod tests {
         assert_eq!(narrow.filter_box_width, NARROW_FILTER_BOX_WIDTH);
         assert!(narrow.details_width >= MIN_DETAILS_WIDTH);
         assert!(narrow.details_width < DETAILS_WIDTH);
+    }
+
+    #[test]
+    fn summary_cache_invalidates_when_redact_flips() {
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        let mut snapshot = DemoProbe::new().sample().expect("demo snapshot");
+        snapshot.hostname = Some("workstation-01".to_string());
+        dashboard.ingest(snapshot);
+
+        let mut cache: Option<SummaryCache> = None;
+        let unredacted = cached_summary(&mut cache, &dashboard, false);
+        assert_eq!(unredacted.hostname, "workstation-01");
+
+        // Flipping `redact` at the same summary_generation must miss the cache.
+        let redacted = cached_summary(&mut cache, &dashboard, true);
+        assert!(
+            !Arc::ptr_eq(&unredacted, &redacted),
+            "toggling redact must invalidate the Summary cache"
+        );
+        assert_eq!(redacted.hostname, "host");
+
+        // Calling again with `redact = true` reuses the cached allocation.
+        let redacted_again = cached_summary(&mut cache, &dashboard, true);
+        assert!(Arc::ptr_eq(&redacted, &redacted_again));
+
+        // Flipping back to `redact = false` invalidates again.
+        let restored = cached_summary(&mut cache, &dashboard, false);
+        assert!(!Arc::ptr_eq(&redacted, &restored));
+        assert_eq!(restored.hostname, "workstation-01");
+    }
+
+    #[test]
+    fn redaction_env_falls_back_from_user_to_logname_and_empty() {
+        let primary = resolve_redaction_env(|key| match key {
+            "HOME" => Some("/home/alice".to_string()),
+            "USER" => Some("alice".to_string()),
+            "LOGNAME" => Some("fallback".to_string()),
+            _ => None,
+        });
+        assert_eq!(primary, ("/home/alice".to_string(), "alice".to_string()));
+
+        let logname_missing_user = resolve_redaction_env(|key| match key {
+            "HOME" => Some("/home/bob".to_string()),
+            "LOGNAME" => Some("bob".to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            logname_missing_user,
+            ("/home/bob".to_string(), "bob".to_string())
+        );
+
+        let logname_empty_user = resolve_redaction_env(|key| match key {
+            "HOME" => Some("/home/bob".to_string()),
+            "USER" => Some(String::new()),
+            "LOGNAME" => Some("bob".to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            logname_empty_user,
+            ("/home/bob".to_string(), "bob".to_string())
+        );
+
+        let empty = resolve_redaction_env(|_| None);
+        assert_eq!(empty, (String::new(), String::new()));
+    }
+
+    #[test]
+    fn responsive_layout_boundary_at_960px() {
+        assert_eq!(NARROW_LAYOUT_WIDTH, 960.0);
+
+        let just_below = responsive_layout(959.0);
+        assert_eq!(just_below.overview_columns, 2);
+        assert_eq!(just_below.filter_box_width, NARROW_FILTER_BOX_WIDTH);
+        assert_eq!(
+            just_below.details_width,
+            (959.0_f32 * 0.34).clamp(MIN_DETAILS_WIDTH, DETAILS_WIDTH)
+        );
+
+        let at_boundary = responsive_layout(960.0);
+        assert_eq!(at_boundary.overview_columns, 4);
+        assert_eq!(at_boundary.filter_box_width, FILTER_BOX_WIDTH);
+        assert_eq!(at_boundary.details_width, DETAILS_WIDTH);
+
+        let negative = responsive_layout(-1.0);
+        assert_eq!(negative.overview_columns, 4);
+        assert_eq!(negative.filter_box_width, FILTER_BOX_WIDTH);
+        assert_eq!(negative.details_width, DETAILS_WIDTH);
+
+        let very_narrow = responsive_layout(400.0);
+        assert_eq!(very_narrow.overview_columns, 2);
+        assert_eq!(very_narrow.details_width, MIN_DETAILS_WIDTH);
     }
 }

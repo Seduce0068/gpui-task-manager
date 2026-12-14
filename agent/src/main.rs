@@ -32,7 +32,7 @@ mod telemetry;
 use std::io::{self, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -358,6 +358,70 @@ fn print_once(probe: &mut dyn SystemProbe, redact: bool, token: &str) -> Result<
 /// `SystemProbe` is `Send`, so one probe can be shared behind a mutex. Sampling
 /// stays serial (a snapshot costs ~250 ms), but reading a request head no longer
 /// blocks other connections: the lock is taken only while routing a full request.
+struct BroadcastState {
+    seq: u64,
+    latest_frame: Option<Arc<String>>,
+    producer_running: bool,
+}
+
+/// Shared SSE frame hub so concurrent `/api/v1/stream` clients share one probe
+/// sample and JSON serialisation per [`STREAM_INTERVAL`] instead of polling
+/// the probe independently per connection.
+struct StreamBroadcaster {
+    inner: Mutex<BroadcastState>,
+    ready: Condvar,
+}
+
+impl StreamBroadcaster {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(BroadcastState {
+                seq: 0,
+                latest_frame: None,
+                producer_running: false,
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    /// Publishes a pre-formatted SSE frame and wakes every waiting subscriber.
+    fn publish(&self, frame: String) -> u64 {
+        let mut state = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        state.seq = state.seq.wrapping_add(1);
+        if state.seq == 0 {
+            state.seq = 1;
+        }
+        state.latest_frame = Some(Arc::new(frame));
+        let seq = state.seq;
+        self.ready.notify_all();
+        seq
+    }
+
+    /// Waits until a frame newer than `last_seq` is available (or `timeout`
+    /// elapses), returning `(new_seq, frame)`.
+    fn recv_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, Arc<String>)> {
+        let mut state = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        if state.seq != last_seq {
+            if let Some(frame) = &state.latest_frame {
+                return Some((state.seq, Arc::clone(frame)));
+            }
+        }
+        let (guard, _) = self
+            .ready
+            .wait_timeout_while(state, timeout, |s| s.seq == last_seq)
+            .unwrap_or_else(|err| err.into_inner());
+        state = guard;
+        if state.seq != last_seq {
+            state
+                .latest_frame
+                .as_ref()
+                .map(|frame| (state.seq, Arc::clone(frame)))
+        } else {
+            None
+        }
+    }
+}
+
 struct SharedState {
     probe: Mutex<Box<dyn SystemProbe>>,
     token: String,
@@ -368,12 +432,26 @@ struct SharedState {
     warmed_up: AtomicBool,
     /// Live SSE streams, capped separately from [`MAX_CONNECTIONS`].
     streams: AtomicUsize,
+    /// Shared broadcast hub for `/api/v1/stream` subscribers.
+    broadcaster: StreamBroadcaster,
+    /// Interval between SSE producer ticks (overridable in tests).
+    stream_interval: Duration,
     /// Request counters/gauges exposed read-only at [`METRICS_PATH`].
     metrics: Arc<Metrics>,
 }
 
 impl SharedState {
     fn new(probe: Box<dyn SystemProbe>, token: &str, redact: bool, needs_warmup: bool) -> Self {
+        Self::with_stream_interval(probe, token, redact, needs_warmup, STREAM_INTERVAL)
+    }
+
+    fn with_stream_interval(
+        probe: Box<dyn SystemProbe>,
+        token: &str,
+        redact: bool,
+        needs_warmup: bool,
+        stream_interval: Duration,
+    ) -> Self {
         Self {
             probe: Mutex::new(probe),
             token: token.to_string(),
@@ -381,6 +459,8 @@ impl SharedState {
             active: AtomicUsize::new(0),
             warmed_up: AtomicBool::new(!needs_warmup),
             streams: AtomicUsize::new(0),
+            broadcaster: StreamBroadcaster::new(),
+            stream_interval,
             metrics: Arc::new(Metrics::new()),
         }
     }
@@ -684,7 +764,7 @@ fn handle_connection(
 /// other paths keep the original single-response behaviour byte for byte.
 fn handle_connection_with_stream(
     stream: &mut TcpStream,
-    state: &SharedState,
+    state: &Arc<SharedState>,
     route: impl FnMut(&http::Request) -> http::Response,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(http::READ_TIMEOUT))?;
@@ -837,10 +917,167 @@ fn sse_event(event: &str, data: &str) -> String {
 /// This path never reads a request body and keeps no probe lock between events,
 /// so an open browser tab cannot stall ordinary `/api/v1/snapshot` polls.
 /// A write failure is treated as a normal client disconnect.
+/// Samples one snapshot and formats it as a single SSE frame.
+fn sample_sse_frame(state: &SharedState) -> String {
+    let warmed = if state.warmed_up.load(Ordering::Acquire) {
+        true
+    } else {
+        let mut guard = match state.probe.lock() {
+            Ok(guard) => guard,
+            Err(err) => {
+                eprintln!("tm-agent: プローブの mutex が poison しました; 回収して続行します");
+                emit(
+                    Level::Warn,
+                    "probe.mutex_poisoned",
+                    json!({ "recovered": true }),
+                );
+                err.into_inner()
+            }
+        };
+        match guard.sample() {
+            Ok(_) => {
+                std::thread::sleep(WARMUP_INTERVAL);
+                state.warmed_up.store(true, Ordering::Release);
+                true
+            }
+            Err(err) => {
+                eprintln!("tm-agent: ウォームアップサンプルに失敗: {err}");
+                emit(
+                    Level::Error,
+                    "probe.sample_failed",
+                    json!({ "phase": "warmup" }),
+                );
+                false
+            }
+        }
+    };
+    if !warmed {
+        return sse_event(
+            "error",
+            "{\"error\":\"スナップショットを取得できませんでした\"}",
+        );
+    }
+
+    let sample = {
+        let mut guard = match state.probe.lock() {
+            Ok(guard) => guard,
+            Err(err) => err.into_inner(),
+        };
+        guard.sample()
+    };
+    match sample {
+        Ok(mut snapshot) => {
+            if state.redact {
+                redact_snapshot(&mut snapshot, &state.token);
+            } else {
+                // The native probe copies this process's argv into the
+                // snapshot; a non-redacted stream must not carry --token
+                // either (same contract as the HTTP/--once paths).
+                tm_core::redact::scrub_token_from_snapshot(&mut snapshot, &state.token);
+            }
+            let total = apply_process_limit(&mut snapshot, DEFAULT_PROCESS_LIMIT);
+            let envelope = SnapshotEnvelope {
+                schema_version: tm_core::WIRE_SCHEMA_VERSION,
+                total_process_count: total,
+                snapshot: &snapshot,
+            };
+            match serde_json::to_string(&envelope) {
+                Ok(json) => sse_event("snapshot", &json),
+                Err(err) => {
+                    eprintln!("tm-agent: SSE JSON への変換に失敗: {err}");
+                    emit(
+                        Level::Error,
+                        "response.serialize_failed",
+                        json!({ "path": STREAM_PATH }),
+                    );
+                    sse_event("error", "{\"error\":\"JSON への変換に失敗しました\"}")
+                }
+            }
+        }
+        Err(err) => {
+            eprintln!("tm-agent: スナップショット取得に失敗: {err}");
+            emit(
+                Level::Error,
+                "probe.sample_failed",
+                json!({ "phase": "stream" }),
+            );
+            sse_event(
+                "error",
+                "{\"error\":\"スナップショットを取得できませんでした\"}",
+            )
+        }
+    }
+}
+
+/// Ensures one shared SSE producer thread is running while at least one stream
+/// client is connected.
+fn ensure_stream_producer(state: &Arc<SharedState>) {
+    let mut guard = state
+        .broadcaster
+        .inner
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if guard.producer_running {
+        return;
+    }
+    guard.producer_running = true;
+    drop(guard);
+
+    let producer_state = Arc::clone(state);
+    if let Err(err) = std::thread::Builder::new()
+        .name("tm-agent-sse-producer".to_string())
+        .spawn(move || run_stream_producer(producer_state))
+    {
+        eprintln!("tm-agent: SSE 配信スレッドを起動できません: {err}");
+        let mut guard = state
+            .broadcaster
+            .inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        guard.producer_running = false;
+        state.broadcaster.ready.notify_all();
+    }
+}
+
+/// Shared SSE sampler loop: publishes one frame per `state.stream_interval`
+/// and exits cleanly once no SSE clients remain connected.
+fn run_stream_producer(state: Arc<SharedState>) {
+    loop {
+        if state.streams.load(Ordering::Acquire) == 0 {
+            let mut guard = state
+                .broadcaster
+                .inner
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if state.streams.load(Ordering::Acquire) == 0 {
+                guard.producer_running = false;
+                return;
+            }
+        }
+
+        let frame = sample_sse_frame(&state);
+        state.broadcaster.publish(frame);
+
+        if state.streams.load(Ordering::Acquire) == 0 {
+            let mut guard = state
+                .broadcaster
+                .inner
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if state.streams.load(Ordering::Acquire) == 0 {
+                guard.producer_running = false;
+                return;
+            }
+        }
+
+        std::thread::sleep(state.stream_interval);
+    }
+}
+
 fn handle_stream_connection(
     stream: &mut TcpStream,
     request: &http::Request,
-    state: &SharedState,
+    state: &Arc<SharedState>,
 ) -> io::Result<()> {
     let mut trace = RequestTrace::begin(&state.metrics, &request.method, &request.path);
     let origin = request.header("origin").map(str::to_string);
@@ -932,104 +1169,21 @@ fn handle_stream_connection(
     // stays idle while events are pushed. The write deadline still bounds each
     // individual `write_all` below.
     stream.set_read_timeout(None)?;
+    ensure_stream_producer(state);
+    let mut last_seq = 0u64;
+    let wait_timeout = state
+        .stream_interval
+        .saturating_mul(2)
+        .max(Duration::from_millis(50));
     loop {
-        let warmed = if state.warmed_up.load(Ordering::Acquire) {
-            true
-        } else {
-            let mut guard = match state.probe.lock() {
-                Ok(guard) => guard,
-                Err(err) => {
-                    eprintln!("tm-agent: プローブの mutex が poison しました; 回収して続行します");
-                    emit(
-                        Level::Warn,
-                        "probe.mutex_poisoned",
-                        json!({ "recovered": true }),
-                    );
-                    err.into_inner()
-                }
-            };
-            match guard.sample() {
-                Ok(_) => {
-                    std::thread::sleep(WARMUP_INTERVAL);
-                    state.warmed_up.store(true, Ordering::Release);
-                    true
-                }
-                Err(err) => {
-                    eprintln!("tm-agent: ウォームアップサンプルに失敗: {err}");
-                    emit(
-                        Level::Error,
-                        "probe.sample_failed",
-                        json!({ "phase": "warmup" }),
-                    );
-                    false
-                }
-            }
-        };
-        if !warmed {
-            let frame = sse_event(
-                "error",
-                "{\"error\":\"スナップショットを取得できませんでした\"}",
-            );
+        if let Some((seq, frame)) = state.broadcaster.recv_next(last_seq, wait_timeout) {
+            last_seq = seq;
             if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
                 return Ok(());
             }
-            std::thread::sleep(STREAM_INTERVAL);
-            continue;
+        } else {
+            ensure_stream_producer(state);
         }
-
-        let sample = {
-            let mut guard = match state.probe.lock() {
-                Ok(guard) => guard,
-                Err(err) => err.into_inner(),
-            };
-            guard.sample()
-        };
-        let frame = match sample {
-            Ok(mut snapshot) => {
-                if state.redact {
-                    redact_snapshot(&mut snapshot, &state.token);
-                } else {
-                    // The native probe copies this process's argv into the
-                    // snapshot; a non-redacted stream must not carry --token
-                    // either (same contract as the HTTP/--once paths).
-                    tm_core::redact::scrub_token_from_snapshot(&mut snapshot, &state.token);
-                }
-                let total = apply_process_limit(&mut snapshot, DEFAULT_PROCESS_LIMIT);
-                let envelope = SnapshotEnvelope {
-                    schema_version: tm_core::WIRE_SCHEMA_VERSION,
-                    total_process_count: total,
-                    snapshot: &snapshot,
-                };
-                match serde_json::to_string(&envelope) {
-                    Ok(json) => sse_event("snapshot", &json),
-                    Err(err) => {
-                        eprintln!("tm-agent: SSE JSON への変換に失敗: {err}");
-                        emit(
-                            Level::Error,
-                            "response.serialize_failed",
-                            json!({ "path": STREAM_PATH }),
-                        );
-                        sse_event("error", "{\"error\":\"JSON への変換に失敗しました\"}")
-                    }
-                }
-            }
-            Err(err) => {
-                eprintln!("tm-agent: スナップショット取得に失敗: {err}");
-                emit(
-                    Level::Error,
-                    "probe.sample_failed",
-                    json!({ "phase": "stream" }),
-                );
-                sse_event(
-                    "error",
-                    "{\"error\":\"スナップショットを取得できませんでした\"}",
-                )
-            }
-        };
-        if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
-            return Ok(());
-        }
-        std::thread::sleep(STREAM_INTERVAL);
     }
 }
 
@@ -1189,31 +1343,32 @@ fn snapshot_response(
     }
 }
 
-/// Removes local identifiers from a snapshot before it is serialised.
-///
-/// Used by `--redact` so screenshots and JSON evidence can be published without
-/// exposing the host name, user names or home directory layout.
-/// Removes local identifiers from a snapshot before it is serialised.
-///
-/// The rules live in `tm_core::redact` so the native shell (`--redact`) and
-/// this endpoint cannot drift. Values are captured before redaction and owned
-/// as Strings to avoid borrowing a snapshot we are about to mutate.
 /// Process-lifetime cache of `HOME` and `USER`/`LOGNAME` for snapshot redaction.
 ///
 /// Reading the environment once avoids repeated `std::env::var` lookups on
-/// every `/snapshot?redact=1` request.
+/// every redacted snapshot or SSE frame.
 static REDACTION_ENV: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
 
-fn cached_redaction_env() -> &'static (String, String) {
-    REDACTION_ENV.get_or_init(|| {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("LOGNAME"))
-            .unwrap_or_default();
-        (home, user)
-    })
+fn resolve_redaction_env(lookup: impl Fn(&str) -> Option<String>) -> (String, String) {
+    let home = lookup("HOME").unwrap_or_default();
+    let user = lookup("USER")
+        .filter(|value| !value.is_empty())
+        .or_else(|| lookup("LOGNAME").filter(|value| !value.is_empty()))
+        .unwrap_or_default();
+    (home, user)
 }
 
+fn cached_redaction_env() -> &'static (String, String) {
+    REDACTION_ENV.get_or_init(|| resolve_redaction_env(|key| std::env::var(key).ok()))
+}
+
+/// Removes local identifiers from a snapshot before it is serialised.
+///
+/// Used by `--redact` so screenshots and JSON evidence can be published without
+/// exposing the host name, user names or home directory layout. The rules live
+/// in `tm_core::redact` so the native shell (`--redact`) and this endpoint
+/// cannot drift. Values are captured before redaction and owned as `String`s to
+/// avoid borrowing a snapshot we are about to mutate.
 fn redact_snapshot(snapshot: &mut tm_core::SystemSnapshot, token: &str) {
     let original_hostname = snapshot.hostname.clone().unwrap_or_default();
     let (home, user) = cached_redaction_env();
@@ -2384,5 +2539,214 @@ mod tests {
         let first = cached_redaction_env();
         let second = cached_redaction_env();
         assert!(std::ptr::eq(first, second));
+    }
+
+    #[test]
+    fn redaction_env_falls_back_from_user_to_logname_and_empty() {
+        let primary = resolve_redaction_env(|key| match key {
+            "HOME" => Some("/home/alice".to_string()),
+            "USER" => Some("alice".to_string()),
+            "LOGNAME" => Some("fallback".to_string()),
+            _ => None,
+        });
+        assert_eq!(primary, ("/home/alice".to_string(), "alice".to_string()));
+
+        let fallback = resolve_redaction_env(|key| match key {
+            "HOME" => Some("/home/bob".to_string()),
+            "LOGNAME" => Some("bob".to_string()),
+            _ => None,
+        });
+        assert_eq!(fallback, ("/home/bob".to_string(), "bob".to_string()));
+
+        let empty_user_fallback = resolve_redaction_env(|key| match key {
+            "HOME" => Some("/home/bob".to_string()),
+            "USER" => Some(String::new()),
+            "LOGNAME" => Some("bob".to_string()),
+            _ => None,
+        });
+        assert_eq!(
+            empty_user_fallback,
+            ("/home/bob".to_string(), "bob".to_string())
+        );
+
+        let missing = resolve_redaction_env(|_| None);
+        assert_eq!(missing, (String::new(), String::new()));
+    }
+
+    #[test]
+    fn stream_broadcaster_shares_frame_across_subscribers() {
+        let broadcaster = Arc::new(StreamBroadcaster::new());
+        let sub_a = Arc::clone(&broadcaster);
+        let sub_b = Arc::clone(&broadcaster);
+
+        let handle_a = std::thread::spawn(move || sub_a.recv_next(0, Duration::from_secs(2)));
+        let handle_b = std::thread::spawn(move || sub_b.recv_next(0, Duration::from_secs(2)));
+
+        std::thread::sleep(Duration::from_millis(10));
+        let seq = broadcaster.publish(sse_event("snapshot", "{\"ok\":true}"));
+        assert_eq!(seq, 1);
+
+        let (seq_a, frame_a) = handle_a.join().expect("sub_a").expect("frame_a");
+        let (seq_b, frame_b) = handle_b.join().expect("sub_b").expect("frame_b");
+        assert_eq!(seq_a, 1);
+        assert_eq!(seq_b, 1);
+        assert!(
+            Arc::ptr_eq(&frame_a, &frame_b),
+            "concurrent SSE subscribers must share the exact same formatted frame allocation"
+        );
+    }
+
+    struct CountingDemoProbe {
+        inner: DemoProbe,
+        samples: Arc<AtomicUsize>,
+    }
+
+    impl SystemProbe for CountingDemoProbe {
+        fn platform_info(&self) -> tm_core::PlatformInfo {
+            self.inner.platform_info()
+        }
+
+        fn sample(&mut self) -> Result<SystemSnapshot, tm_core::ProbeError> {
+            self.samples.fetch_add(1, Ordering::AcqRel);
+            self.inner.sample()
+        }
+
+        fn control(
+            &mut self,
+            key: tm_core::ProcessKey,
+            signal: tm_core::Signal,
+        ) -> Result<(), tm_core::ControlError> {
+            self.inner.control(key, signal)
+        }
+    }
+
+    #[test]
+    fn two_sse_clients_share_one_probe_sample_per_tick() {
+        use std::io::{BufRead, BufReader};
+
+        let samples = Arc::new(AtomicUsize::new(0));
+        let probe = CountingDemoProbe {
+            inner: DemoProbe::new(),
+            samples: Arc::clone(&samples),
+        };
+        let state = Arc::new(SharedState::with_stream_interval(
+            Box::new(probe),
+            TEST_TOKEN,
+            false,
+            false,
+            Duration::from_millis(40),
+        ));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let address = listener.local_addr().expect("local addr");
+
+        let server_state = Arc::clone(&state);
+        let server = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let st = Arc::clone(&server_state);
+                workers.push(std::thread::spawn(move || {
+                    let _ = handle_connection_with_stream(&mut stream, &st, |request| {
+                        let mut guard = st.probe.lock().unwrap_or_else(|err| err.into_inner());
+                        route(
+                            request,
+                            guard.as_mut(),
+                            &st.token,
+                            st.redact,
+                            &st.warmed_up,
+                            &st.metrics,
+                            &st.active,
+                        )
+                    });
+                }));
+            }
+            for worker in workers {
+                worker.join().expect("worker");
+            }
+        });
+
+        let read_three_events = |addr: SocketAddr| -> (Vec<String>, BufReader<TcpStream>) {
+            let mut stream = TcpStream::connect(addr).expect("connect");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .expect("read timeout");
+            stream
+                .write_all(
+                    b"GET /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+                )
+                .expect("write request");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            // Skip HTTP response head.
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line).expect("read header");
+                assert!(n > 0, "unexpected EOF in SSE head");
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut data_lines = Vec::new();
+            while data_lines.len() < 3 {
+                line.clear();
+                let n = reader.read_line(&mut line).expect("read sse line");
+                assert!(n > 0, "unexpected EOF in SSE body");
+                if let Some(payload) = line.strip_prefix("data: ") {
+                    data_lines.push(payload.trim().to_string());
+                }
+            }
+            (data_lines, reader)
+        };
+
+        let c1 = std::thread::spawn(move || read_three_events(address));
+        let c2 = std::thread::spawn(move || read_three_events(address));
+
+        let (events_1, reader_1) = c1.join().expect("client 1");
+        let (events_2, reader_2) = c2.join().expect("client 2");
+        // Capture sample count while both clients are still connected, before
+        // disconnect-detection writes can advance the producer.
+        let samples_for_six_events = samples.load(Ordering::Acquire);
+        drop(reader_1);
+        drop(reader_2);
+
+        assert_eq!(events_1.len(), 3);
+        assert_eq!(events_2.len(), 3);
+        for payload in events_1.iter().chain(events_2.iter()) {
+            let parsed: serde_json::Value = serde_json::from_str(payload).expect("valid json");
+            assert_eq!(parsed["schema_version"], tm_core::WIRE_SCHEMA_VERSION);
+        }
+        assert!(
+            events_1.iter().any(|frame| events_2.contains(frame)),
+            "both SSE clients must receive shared frames from the single producer"
+        );
+        assert!(
+            (3..=4).contains(&samples_for_six_events),
+            "expected shared producer to sample 3-4 times for 2 clients x 3 frames, got {samples_for_six_events}"
+        );
+
+        server.join().expect("server");
+        // Wait briefly for the producer to notice streams == 0 and stop.
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
+            let running = state
+                .broadcaster
+                .inner
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .producer_running;
+            if !running {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !state
+                .broadcaster
+                .inner
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .producer_running,
+            "SSE producer thread must exit once all stream clients disconnect"
+        );
     }
 }
