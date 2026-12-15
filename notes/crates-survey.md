@@ -284,14 +284,14 @@ per_core_cpu_percent (12 cores) = [42.3, 53.8, 57.7, 61.5, 51.9, 44.4, 42.3, 46.
 total=67351371776 used=49043570688 available=18307801088 free=2297499648 swap_total=68719472640 swap_used=21142663168
 
 == networks ==
-if=br-19b60f1f19dc total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=3e:30:94:23:14:2b mtu=1500
-if=docker0 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=ce:b0:0e:1c:43:48 mtu=1500
+if=br-000000000000 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=00:00:00:00:00:00 mtu=1500
+if=docker0 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=00:00:00:00:00:00 mtu=1500
 if=tailscale0 total_rx=57831855 total_tx=25423078 rx_since_last=224 tx_since_last=0 pkts_rx=386304 pkts_tx=389380 err_rx=0 mac=00:00:00:00:00:00 mtu=1280
-if=lxcbr0 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=10:66:6a:00:00:00 mtu=1500
-if=enp4s0 total_rx=98132741593 total_tx=13711775029 rx_since_last=4470 tx_since_last=3887 pkts_rx=95518386 pkts_tx=37564405 err_rx=0 mac=d4:5d:64:ee:7f:8f mtu=1280
+if=lxcbr0 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=00:00:00:00:00:00 mtu=1500
+if=enp4s0 total_rx=98132741593 total_tx=13711775029 rx_since_last=4470 tx_since_last=3887 pkts_rx=95518386 pkts_tx=37564405 err_rx=0 mac=00:00:00:00:00:00 mtu=1280
 if=lo total_rx=116447834135 total_tx=116447834135 rx_since_last=3977 tx_since_last=3977 pkts_rx=47468427 pkts_tx=47468427 err_rx=0 mac=00:00:00:00:00:00 mtu=65536
-if=br-9a7ce1e92d28 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=5e:d0:b0:f1:95:50 mtu=1500
-if=virbr0 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=52:54:00:ab:71:77 mtu=1500
+if=br-000000000000 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=00:00:00:00:00:00 mtu=1500
+if=virbr0 total_rx=0 total_tx=0 rx_since_last=0 tx_since_last=0 pkts_rx=0 pkts_tx=0 err_rx=0 mac=00:00:00:00:00:00 mtu=1500
 
 == disks ==
 disk="/dev/nvme0n1p7" mount="/" fs="ext4" kind=SSD total=629697183744 available=100447502336 removable=false read_only=false

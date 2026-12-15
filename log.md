@@ -1298,3 +1298,8 @@
   `SECURITY.md` / `notes/cargo-vet-adoption.md` / `notes/current-state.md` の
   exemption 件数と `cargo metadata` 棚卸し値（総 829 / crates.io 824 /
   workspace path 5）を実測値へ更新した。
+
+## 2026-12-15（公開リポ機微情報監査 → 実MACマスク）
+
+- `notes/crates-survey.md` と `poc-crates/sysinfo-probe/run.log` の実MACアドレスと
+  bridge名（MAC由来ID）をゼロ値へ置換した。
