@@ -287,8 +287,12 @@ fn run() -> Result<(), AgentError> {
 fn read_token_file(path: &std::path::Path) -> Result<String, String> {
     #[cfg(unix)]
     {
+        use std::io::Read;
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)
+        let mut file = std::fs::File::open(path)
+            .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
+        let mode = file
+            .metadata()
             .map_err(|err| {
                 format!(
                     "トークンファイルの属性を読めません ({}): {err}",
@@ -297,22 +301,43 @@ fn read_token_file(path: &std::path::Path) -> Result<String, String> {
             })?
             .permissions()
             .mode();
-        // Group/other readability would expose the secret to other local users.
-        if mode & 0o044 != 0 {
+        // Any group/other access (read or write) would expose the secret to
+        // or let it be replaced by other local users: require 0600 only.
+        // Checking the opened handle (not a separate stat) closes the
+        // check-then-open swap window.
+        if mode & 0o077 != 0 {
             return Err(format!(
                 "トークンファイルの権限が緩すぎます ({}): 0600 にしてください (現在 {:04o})",
                 path.display(),
                 mode & 0o777
             ));
         }
+        let mut contents = String::new();
+        file.take(64 * 1024 + 1)
+            .read_to_string(&mut contents)
+            .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
+        if contents.len() > 64 * 1024 {
+            return Err(format!(
+                "トークンファイルが大きすぎます ({}): 64KiB 以下にしてください",
+                path.display()
+            ));
+        }
+        let token = contents.trim();
+        if token.is_empty() {
+            return Err(format!("トークンファイルが空です: {}", path.display()));
+        }
+        return Ok(token.to_string());
     }
-    let contents = std::fs::read_to_string(path)
-        .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
-    let token = contents.trim();
-    if token.is_empty() {
-        return Err(format!("トークンファイルが空です: {}", path.display()));
+    #[cfg(not(unix))]
+    {
+        let contents = std::fs::read_to_string(path)
+            .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
+        let token = contents.trim();
+        if token.is_empty() {
+            return Err(format!("トークンファイルが空です: {}", path.display()));
+        }
+        Ok(token.to_string())
     }
-    Ok(token.to_string())
 }
 
 /// Builds the probe selected by the command line.
