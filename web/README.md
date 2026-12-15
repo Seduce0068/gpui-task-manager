@@ -1,6 +1,6 @@
 # web/ — ブラウザ版 GPUI タスクマネージャーシェル
 
-gpui-pre 0.3.12 の Web バックエンド（`wasm32-unknown-unknown`）で動く、
+gpui 0.3.0 の Web バックエンド（`wasm32-unknown-unknown`）で動く、
 **読み取り専用**のタスクマネージャー UI です。ネイティブ版と同じ
 `tm-core`（ドメイン・整形・DemoProbe）と `tm-viewmodel`（Dashboard reducer）を使い、
 データ供給だけを差し替えます。
@@ -165,7 +165,7 @@ python3 cdp_verify_web.py \
   `body[data-gpui-proof]` に状態（mode / tick / rows / filter / selected_pid /
   sort / live_error / viewport サイズ）を書き出します。GPUI は canvas 描画なので、
   CDP から観測できるのはこのフックだけです。
-- クリック座標は `src/shell.rs` のレイアウト定数（ヘッダー 52px、概要 186px、
+- クリック座標は `src/shell.rs` のレイアウト定数（ヘッダー 52px、概要 260px、
   ツールバー 36px、行 30px など）から計算しています。レイアウトを変えたら
   `scripts/cdp_verify_web.py` の定数も更新してください。
 

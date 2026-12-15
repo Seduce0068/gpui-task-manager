@@ -287,7 +287,7 @@ PID の別プロセスが起動する可能性がある。対策を多層化す�
 
 ### 6.4 実証結果（2026-11-14）
 
-- `gpui-pre 0.3.12` + `gpui-pre-platform`（`default-features = false`）で
+- `gpui 0.3.0` + `gpui-pre-platform`（`default-features = false`）で
   stable の wasm32-unknown-unknown にコンパイル成功。
 - `trunk build --release` 成功。ヘッドレス Chrome 157 で GPUI が描画し、
   テキスト・表・スクロール・クリック・キーボード入力・1 秒定期更新・HTTP fetch・
@@ -344,7 +344,7 @@ PID の別プロセスが起動する可能性がある。対策を多層化す�
 5. **ループバック限定**: エージェントは `127.0.0.1` にのみ bind。`Authorization:
    Bearer` 必須、`Host` ヘッダも loopback に限定。CORS は `http://127.0.0.1[:port]` / `http://localhost[:port]` のみ。
 6. **表示サニタイズ**: プロセス名・コマンドライン・コンポーネントラベル等の表示文字列から制御文字・ANSI エスケープ・bidi／ゼロ幅の不可視書式文字を除去し、文字数を制限する。
-7. **供給網**: GPUI 系は完全一致ピン + `Cargo.lock` コミット。`cargo audit` に加え
+7. **供給網**: GPUI 系は `Cargo.lock` で固定 + コミット。`cargo audit` に加え
    `cargo-deny`（advisories / bans / licenses / sources）をルート / web の両方で
    実行し、CI で継続検査する。未保守（unmaintained）等の除外は理由付きで `deny.toml` に
    記録し、DESIGN §14 で追跡する。Dependabot（Cargo / web / GitHub Actions、週次）と
@@ -551,7 +551,7 @@ URL フラグメントでトークンを渡し、`fetch` の `Authorization: Bea
 - 状況: 公式 `gpui` crate は 2025-10 以降更新が止まっている。Zed 本体の GPUI は
   crates.io に公開されていない。
 - 決定: `gpui-kit = "=0.9.1"`（内部で `gpui-pre =0.3.12`、Zed GPUI スナップショット）
-  を完全一致で固定し、`Cargo.lock` をコミットする。
+  を`Cargo.lock` で固定し、コミットする。
 - 理由: 単一依存で版が揃う、DataTable/VirtualList/Theme などの部品が揃う、
   Apache-2.0、商用アプリでの実績。
 - 代替: 公式 `gpui 0.2.2`（古い）、Zed への git 依存（GPL 感染）、`gpui-ce`

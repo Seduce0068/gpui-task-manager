@@ -1032,7 +1032,7 @@ impl TaskManagerApp {
                             )),
                     )
                     .child(div().text_xs().text_color(rgb(on_fill_text_color(palette().muted, palette().base))).child(
-                        "gpui-pre 0.3.12 / wasm32-unknown-unknown / wgpu (WebGPU→WebGL2 fallback)",
+                        "gpui 0.3.0 / wasm32-unknown-unknown / wgpu (WebGPU→WebGL2 fallback)",
                     )),
             )
             .child(

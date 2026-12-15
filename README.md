@@ -2,7 +2,7 @@
 
 Ubuntu 系デスクトップ向けの**システムタスクマネージャー**試作です。
 [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui)（Zed の GPU
-アクセラレート UI フレームワーク）を `gpui-kit 0.9.1` 経由で使い、プロセス・CPU・
+アクセラレート UI フレームワーク）を `gpui-kit 0.13.0` 経由で使い、プロセス・CPU・
 メモリ・ネットワーク・ディスクを監視します。クロスプラットフォームと wasm /
 ブラウザ対応を見据えた構成です。
 
@@ -11,7 +11,7 @@ Ubuntu 系デスクトップ向けの**システムタスクマネージャー**
 ![ブラウザ版（GPUI Web / wasm、ライブデータ、--redact 適用）](notes/assets/web-shell-08-final-live.png)
 
 - 第一ターゲット: **Kubuntu 2026.04 / KDE Plasma 6 / Wayland**（実機検証）
-- スタック: Rust 1.92+ / `gpui-kit =0.9.1`（`gpui-pre 0.3.12`）/ `sysinfo =0.40.3` / `rustix =1.1.6`
+- スタック: Rust 1.100+ / `gpui-kit =0.13.0`（`gpui-pre 0.3.16`）/ `sysinfo =0.40.5` / `rustix =1.1.6`
 - ライセンス: **AGPL-3.0-or-later**（第三者表示は [NOTICE.md](NOTICE.md)、以前の Apache-2.0 本文は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 
 ## GitHub
@@ -226,7 +226,7 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 - ブラウザ / デモは**読み取り専用**（操作ボタン無効、エージェントに操作 API なし）
 - エージェントはループバックアドレスのみ bind（既定 `127.0.0.1`）、トークン必須、CORS は loopback origin のみ
 - OS 由来の文字列は制御文字・ANSI エスケープ・bidi／ゼロ幅の不可視書式文字を除去して表示
-- GPUI / sysinfo / rustix は完全一致ピン、`Cargo.lock` をコミット。`cargo audit` に加えて
+- GPUI / sysinfo / rustix は `Cargo.lock` で固定（マニフェストは互換範囲指定）。`Cargo.lock` をコミット。`cargo audit` に加えて
   `cargo-deny`（ライセンス・脆弱性・重複版）を CI で実行（ルート / web とも ok）
 
 ## 検証状況（2026-11-18、Runtime Proof）
