@@ -15,6 +15,12 @@ set -euo pipefail
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "${repo_root}"
 
+if ! command -v cargo-cyclonedx >/dev/null 2>&1; then
+  echo 'cargo-cyclonedx is not installed; skipping SBOM generation.'
+  echo 'Install with: cargo install cargo-cyclonedx'
+  exit 0
+fi
+
 out_arg="${1:-${repo_root}/target/sbom}"
 mkdir -p -- "${out_arg}"
 out_dir="$(cd -- "${out_arg}" && pwd -P)"
@@ -43,12 +49,6 @@ find "${out_dir}" -maxdepth 1 -type f \
   \( -name 'sbom-root*.json' -o -name '*__sbom-root*.json' \
   -o -name 'sbom-web*.json' -o -name '*__sbom-web*.json' \
   -o -name 'bom.json' -o -name '*__bom.json' \) -exec rm -f -- {} +
-
-if ! command -v cargo-cyclonedx >/dev/null 2>&1; then
-  echo 'cargo-cyclonedx is not installed; skipping SBOM generation.'
-  echo 'Install with: cargo install cargo-cyclonedx'
-  exit 0
-fi
 
 echo "==> generating SBOMs in ${out_dir}"
 
