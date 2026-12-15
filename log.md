@@ -1119,7 +1119,7 @@
 ## 2026-11-17（未解決マーカーの走査）
 
 - 全ソース（Rust / shell / Python）の TODO / FIXME / XXX / todo! / unimplemented! を走査。
-  唯一のヒットはドキュメント内の `tailXXXX.ts.net` プレースホルダ説明で、未解決作業はなし。
+  唯一のヒットはドキュメント内の `example.ts.net` プレースホルダ説明で、未解決作業はなし。
 
 ## 2026-11-17（クロスレビュー R1S-DATA-07/09/10 を修正）
 
@@ -1303,3 +1303,5 @@
 
 - `notes/crates-survey.md` と `poc-crates/sysinfo-probe/run.log` の実MACアドレスと
   bridge名（MAC由来ID）をゼロ値へ置換した。
+- 同ファイル内のUUIDと本ファイル内のtailnet名の実値もゼロ値/プレースホルダへ
+  置換した。
