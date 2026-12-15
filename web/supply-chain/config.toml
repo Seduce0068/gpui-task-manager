@@ -145,7 +145,7 @@ version = "1.1.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.autocfg]]
-version = "1.5.1"
+version = "1.5.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.av-scenechange]]
@@ -1346,7 +1346,7 @@ version = "1.0.18"
 criteria = "baseline-unreviewed"
 
 [[exemptions.pxfm]]
-version = "0.2.1"
+version = "0.2.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.qoi]]
@@ -1435,6 +1435,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.read-fonts]]
 version = "0.41.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.read-fonts]]
+version = "0.47.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.redox_syscall]]
@@ -1617,6 +1621,10 @@ criteria = "baseline-unreviewed"
 version = "0.44.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.skrifa]]
+version = "0.50.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.slab]]
 version = "0.4.12"
 criteria = "baseline-unreviewed"
@@ -1686,7 +1694,7 @@ version = "0.16.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.swash]]
-version = "0.2.10"
+version = "0.2.11"
 criteria = "baseline-unreviewed"
 
 [[exemptions.syn]]
@@ -1802,7 +1810,7 @@ version = "1.2.0+spec-1.1.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.tracing]]
-version = "0.1.44"
+version = "0.1.45"
 criteria = "baseline-unreviewed"
 
 [[exemptions.tracing-attributes]]
