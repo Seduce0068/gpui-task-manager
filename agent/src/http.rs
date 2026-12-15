@@ -214,6 +214,10 @@ pub fn parse_request(head: &[u8]) -> Result<Request, ParseError> {
         headers.push((name, value.to_string()));
     }
 
+    if version == "HTTP/1.1" && !headers.iter().any(|(name, _)| name == "host") {
+        return Err(ParseError::Malformed);
+    }
+
     Ok(Request {
         method: method.to_string(),
         path,
