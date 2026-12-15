@@ -19,7 +19,7 @@ Ubuntu 系デスクトップ向けの**システムタスクマネージャー**
 - リポジトリ: <https://github.com/Seduce0068/gpui-task-manager>（**public**）
 - CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)。Linux の gates は共通の
   `Seduce0068/workflows@v1` に委譲（fmt → check → test → clippy → cargo audit → cargo vet）。
-  追加で wasm / cargo-deny / native-windows / native-macos / release-linux /
+  追加で wasm / cdp-verify / native-windows / native-macos / deny / release-linux /
   web-dist / sbom を実行（Linux 系ジョブは再現性のため `ubuntu-24.04` に固定、
   成果物は `actions/upload-artifact@v7`）。SBOM は
   [`scripts/generate-sbom.sh`](scripts/generate-sbom.sh)（CycloneDX JSON、
@@ -243,15 +243,15 @@ tm-core <── tm-viewmodel <── app (GPUI native) / web (GPUI wasm + demo/a
 | エージェント | `/healthz` 200、トークンなし 401、クエリトークン 401、`limit` 動作、CORS（403 含む）、Host 検証 403、405、ループバック強制を確認。並列接続（最大 8）でアイドル 3 本下でも `/healthz` 3.04 ms、超過は即 503（2026-11-16 実測） |
 | wasm スパイク | `trunk build --release` 成功、ヘッドレス Chrome で描画・CJK・入力・fetch を確認（WebGL2 フォールバック） |
 | ブラウザ版シェル | `web/` に実装。デモ / ライブ（agent 接続）をヘッドレス Chrome で検証（[画像](notes/assets/web-shell-08-final-live.png)、詳細は [notes/web-shell.md](notes/web-shell.md)） |
-| `cargo audit` | 脆弱性 0 / 未保守警告 8 件（GPUI 依存由来） |
-| `cargo-deny` | ルート / web とも **advisories / bans / licenses / sources すべて ok**（未保守 8 件は理由付き ignore） |
+| `cargo audit` | 脆弱性 0 / 未保守警告は deny.toml で理由付き ignore（GPUI 依存由来） |
+| `cargo-deny` | ルート / web とも **advisories / bans / licenses / sources すべて ok**（未保守は理由付き ignore） |
 | Dependabot | Cargo（ルート / web）と GitHub Actions の週次更新を設定。セキュリティアラート / 自動修正を有効化。初回更新ジョブ 3 件実行、PR #1（actions/checkout 4→7）作成・PR CI 成功。Actions は現状バージョンタグ参照 + Dependabot 追従 |
 | wasm-opt | 14,799,786 B → **7,589,230 B**（gzip 3,656,199 → 3,024,986 B）。適用後もブラウザ検証 pass。2026-11-15 再計測 7,635,554 B（gzip 3,042,856 B）、2026-11-16 再計測 7,641,445 B（gzip 3,044,050 B）、2026-11-17 再計測 7,641,970 B（gzip 3,045,139 B）、最終再計測 7,642,794 B（gzip 3,044,134 B） |
 | 日本語 IME（ブラウザ） | composition 32 チェックすべて pass、JS 例外 0。詳細 [notes/ime.md](notes/ime.md) |
 | 日本語 IME（ネイティブ） | `EntityInputHandler` + 共有 `FilterInput`。`TM_DEBUG_IME=1` で変換中→確定を確認（[画像](notes/assets/native-ime-01-composing.png)）。実 IME は未検証 |
 | Windows cross-check | `cargo check --target x86_64-pc-windows-msvc --workspace`（app/GPUI 含む）成功。CI `native-windows` で実機相当検証 |
 | macOS cross-check | `tm-core` / `tm-viewmodel` / `tm-platform` / `tm-agent` の macOS ターゲット check 成功。app は CI `native-macos` で検証 |
-| CI | 8 ジョブ（gates / wasm / cargo-deny / native-windows / native-macos / release-linux / web-dist / sbom） |
+| CI | 9 ジョブ（gates / wasm / cdp-verify / native-windows / native-macos / deny / release-linux / web-dist / sbom） |
 | 設定の永続化（ネイティブ） | 保存（0600・原子的）と復元を実機確認（[画像](notes/assets/settings-restore.png)、`TM_DEBUG_SETTINGS=1`） |
 | 設定の永続化（ブラウザ） | 列クリックで保存、再読込で復元を CDP で確認（`web/verification/web-settings-evidence.json`） |
 | ライトテーマ（ブラウザ） | 状態フック `theme=dark` が既定、`theme=light` が復元され、切替ボタンで Dark ↔ Light と保存値が連動することを CDP で確認（[画像](notes/assets/web-shell-light-theme.png)、詳細は [notes/verification.md](notes/verification.md)） |

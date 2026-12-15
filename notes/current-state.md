@@ -28,14 +28,14 @@ status: verified
 
 | 項目 | 結果 |
 | --- | --- |
-| `cargo test --workspace` | **334 passed / 0 failed**（core 129 / viewmodel 62 / platform 11 / agent 78 / app 54） |
-| web ユニットテスト | **57 passed / 0 failed**（capability / 通知 / トレンド / エクスポート 等を含む） |
+| `cargo test --workspace` | **399 passed / 0 failed**（README の実測を参照） |
+| web ユニットテスト | **93 passed / 0 failed**（capability / 通知 / トレンド / エクスポート 等を含む。README の実測を参照） |
 | `cargo clippy --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks` | 成功（警告 0、root / web とも） |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | 成功（警告 0、root / web とも） |
 | `cargo fmt --all --check` | 成功 |
 | wasm check | tm-core / tm-viewmodel / web / poc-wasm の 4 ターゲット成功 |
 | `trunk build --release` | 成功（wasm 7,642,794 B / gzip 3,044,134 B、2026-11-17 計測） |
-| 依存監査 | `cargo audit`（脆弱性 0・既知 8 件のみ）、`cargo deny`（全カテゴリ ok）、`cargo vet`（root 824 / web 576 exempted、2026-12-12 実測）、`cargo machete`（未使用 0 件） |
+| 依存監査 | `cargo audit`（脆弱性 0・既知は deny.toml で理由付き ignore）、`cargo deny`（全カテゴリ ok）、`cargo vet`（root 824 / web 576 exempted、2026-12-12 実測）、`cargo machete`（未使用 0 件） |
 | CI | 全 8 ジョブ success を反復確認（gates / wasm / cargo-deny / native-windows / native-macos / release-linux / web-dist / sbom） |
 | CDP ブラウザ検証 | 設定・デモ・IME（32/32）すべて pass |
 | シェル静的検証 | 4 本すべて `bash -n` / `shellcheck` / `shfmt -d -i 2` 成功 |
