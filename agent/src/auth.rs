@@ -103,7 +103,7 @@ mod tests {
         // All token sources store a trimmed value; the request side trims too,
         // so extra whitespace in the header must not break authentication.
         let request = parse_request(
-            b"GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer   secret   \r\n",
+            b"GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer   secret   \r\n",
         )
         .expect("valid request");
         assert_eq!(request_token(&request).as_deref(), Some("secret"));
@@ -124,26 +124,33 @@ mod tests {
 
     #[test]
     fn request_token_accepts_only_the_authorization_header() {
-        let request =
-            parse_request(b"GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer header")
-                .expect("valid request");
+        let request = parse_request(
+            b"GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer header",
+        )
+        .expect("valid request");
         assert_eq!(request_token(&request).as_deref(), Some("header"));
 
         // A query token is no longer accepted: URLs leak too easily.
         let request =
-            parse_request(b"GET /api/v1/snapshot?token=query HTTP/1.1").expect("valid request");
+            parse_request(b"GET /api/v1/snapshot?token=query HTTP/1.1\r\nHost: 127.0.0.1")
+                .expect("valid request");
         assert_eq!(request_token(&request), None);
 
-        let request = parse_request(b"GET /api/v1/snapshot HTTP/1.1").expect("valid request");
-        assert_eq!(request_token(&request), None);
-
-        let request = parse_request(b"GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Basic abc")
+        let request = parse_request(b"GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1")
             .expect("valid request");
+        assert_eq!(request_token(&request), None);
+
+        let request = parse_request(
+            b"GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic abc",
+        )
+        .expect("valid request");
         assert_eq!(request_token(&request), None);
 
         // Malformed bearer header must not fall through to anything else.
-        let request = parse_request(b"GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer")
-            .expect("valid request");
+        let request = parse_request(
+            b"GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer",
+        )
+        .expect("valid request");
         assert_eq!(request_token(&request), None);
     }
 }

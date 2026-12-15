@@ -1630,13 +1630,13 @@ mod tests {
 
         let wrong = send_request(
             address,
-            "GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer nope\r\n\r\n",
+            "GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer nope\r\n\r\n",
         );
         assert!(wrong.starts_with("HTTP/1.1 401"), "{wrong}");
 
         let authorized = send_request(
             address,
-            "GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         assert!(authorized.starts_with("HTTP/1.1 200 OK"), "{authorized}");
 
@@ -1696,7 +1696,7 @@ mod tests {
         let (address, handle) = spawn_demo_server(1);
         let response = send_request(
             address,
-            "GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         join_demo_server(handle);
 
@@ -1730,7 +1730,7 @@ mod tests {
 
         let allowed = send_request(
             address,
-            "GET /healthz HTTP/1.1\r\nOrigin: http://127.0.0.1:5173\r\n\r\n",
+            "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1:5173\r\n\r\n",
         );
         assert!(allowed.starts_with("HTTP/1.1 200 OK"));
         assert!(
@@ -1741,7 +1741,7 @@ mod tests {
 
         let foreign = send_request(
             address,
-            "GET /healthz HTTP/1.1\r\nOrigin: https://evil.example\r\n\r\n",
+            "GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n",
         );
         assert!(foreign.starts_with("HTTP/1.1 200 OK"));
         assert!(
@@ -1758,7 +1758,7 @@ mod tests {
 
         let allowed = send_request(
             address,
-            "OPTIONS /api/v1/snapshot HTTP/1.1\r\nOrigin: http://localhost:5173\r\n\r\n",
+            "OPTIONS /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:5173\r\n\r\n",
         );
         assert!(allowed.starts_with("HTTP/1.1 204 No Content"), "{allowed}");
         assert!(allowed.contains("Access-Control-Allow-Origin: http://localhost:5173"));
@@ -1766,7 +1766,7 @@ mod tests {
 
         let foreign = send_request(
             address,
-            "OPTIONS /api/v1/snapshot HTTP/1.1\r\nOrigin: http://evil.example\r\n\r\n",
+            "OPTIONS /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\n\r\n",
         );
         assert!(foreign.starts_with("HTTP/1.1 403 Forbidden"), "{foreign}");
 
@@ -1777,13 +1777,16 @@ mod tests {
     fn rejects_unknown_paths_and_methods() {
         let (address, handle) = spawn_demo_server(2);
 
-        let not_found = send_request(address, "GET /nope HTTP/1.1\r\n\r\n");
+        let not_found = send_request(address, "GET /nope HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         assert!(
             not_found.starts_with("HTTP/1.1 404 Not Found"),
             "{not_found}"
         );
 
-        let method_not_allowed = send_request(address, "POST /api/v1/snapshot HTTP/1.1\r\n\r\n");
+        let method_not_allowed = send_request(
+            address,
+            "POST /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
         assert!(
             method_not_allowed.starts_with("HTTP/1.1 405 Method Not Allowed"),
             "{method_not_allowed}"
@@ -1796,7 +1799,7 @@ mod tests {
     #[test]
     fn rejects_oversized_request_heads() {
         let (address, handle) = spawn_demo_server(1);
-        let mut raw = String::from("GET /healthz HTTP/1.1\r\n");
+        let mut raw = String::from("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n");
         for index in 0..600 {
             raw.push_str(&format!("X-Padding-{index}: 0123456789abcdef\r\n"));
         }
@@ -1958,7 +1961,7 @@ mod tests {
 
         let limited = send_request(
             address,
-            "GET /api/v1/snapshot?limit=3 HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "GET /api/v1/snapshot?limit=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         assert!(limited.starts_with("HTTP/1.1 200 OK"), "{limited}");
         let body = parse_body(&limited);
@@ -1975,7 +1978,7 @@ mod tests {
 
         let default_limit = send_request(
             address,
-            "GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         let body = parse_body(&default_limit);
         assert_eq!(
@@ -1989,7 +1992,7 @@ mod tests {
 
         let invalid = send_request(
             address,
-            "GET /api/v1/snapshot?limit=abc HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "GET /api/v1/snapshot?limit=abc HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         assert!(invalid.starts_with("HTTP/1.1 400 Bad Request"), "{invalid}");
 
@@ -2262,7 +2265,7 @@ mod tests {
         let (address, handle) = spawn_demo_server_with_redaction(1, true);
         let response = send_request(
             address,
-            "GET /api/v1/snapshot HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "GET /api/v1/snapshot HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         join_demo_server(handle);
 
@@ -2498,7 +2501,7 @@ mod tests {
         let (address, handle) = spawn_demo_server_with_stream(3);
         let snapshot = send_request(
             address,
-            "GET /api/v1/snapshot?limit=3 HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "GET /api/v1/snapshot?limit=3 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         assert!(snapshot.starts_with("HTTP/1.1 200 OK"), "{snapshot}");
         assert_eq!(parse_body(&snapshot)["schema_version"], 1);
@@ -2528,7 +2531,7 @@ mod tests {
         // answered like the ordinary endpoints, not rejected as 401.
         let preflight = send_request(
             address,
-            "OPTIONS /api/v1/stream HTTP/1.1\r\nOrigin: http://127.0.0.1:5173\r\n\r\n",
+            "OPTIONS /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://127.0.0.1:5173\r\n\r\n",
         );
         assert!(
             preflight.starts_with("HTTP/1.1 204 No Content"),
@@ -2539,7 +2542,7 @@ mod tests {
 
         let foreign_preflight = send_request(
             address,
-            "OPTIONS /api/v1/stream HTTP/1.1\r\nOrigin: http://evil.example\r\n\r\n",
+            "OPTIONS /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://evil.example\r\n\r\n",
         );
         assert!(
             foreign_preflight.starts_with("HTTP/1.1 403 Forbidden"),
@@ -2548,7 +2551,7 @@ mod tests {
 
         let posted = send_request(
             address,
-            "POST /api/v1/stream HTTP/1.1\r\nAuthorization: Bearer test-token\r\n\r\n",
+            "POST /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer test-token\r\n\r\n",
         );
         assert!(
             posted.starts_with("HTTP/1.1 405 Method Not Allowed"),
