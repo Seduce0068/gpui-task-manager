@@ -9,8 +9,8 @@
 //! - one request per connection (`Connection: close`), which removes
 //!   keep-alive state and request-smuggling surface,
 //! - hard cap of [`MAX_HEADER_BYTES`] on the request head,
-//! - strict CORS: only `http://127.0.0.1:<port>` and
-//!   `http://localhost:<port>` origins are reflected.
+//! - strict CORS: only `http://127.0.0.1[:<port>]`,
+//!   `http://localhost[:<port>]`, and `http://[::1][:<port>]` origins are reflected.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -302,12 +302,15 @@ pub fn write_response(stream: &mut TcpStream, response: &Response) -> io::Result
     Ok(())
 }
 
-/// Validates the port part of a `Host` header (digits only, never empty).
+/// Validates the port part of a `Host` or `Origin` header (ASCII digits within
+/// `u16`, never empty).
 ///
 /// [`Iterator::all`] returns `true` for an empty slice, so an explicit
 /// non-empty check is required to reject `Host: localhost:` and similar.
 fn valid_port_suffix(port: &str) -> bool {
-    !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit())
+    !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && port.parse::<u16>().is_ok()
 }
 
 /// Returns `true` when the `Host` header names the loopback interface.
@@ -356,19 +359,25 @@ pub fn is_allowed_origin(origin: &str) -> bool {
     {
         return false;
     }
-    let (host, port) = match rest.rsplit_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (rest, None),
-    };
-    if let Some(port) = port {
-        if port.is_empty()
-            || !port.bytes().all(|byte| byte.is_ascii_digit())
-            || port.parse::<u16>().is_err()
-        {
-            return false;
+    let host = if let Some(bracketed) = rest.strip_prefix('[') {
+        match bracketed.split_once(']') {
+            Some((address, suffix)) => match suffix.strip_prefix(':') {
+                Some(port) if valid_port_suffix(port) => address,
+                None if suffix.is_empty() => address,
+                _ => return false,
+            },
+            None => return false,
         }
-    }
-    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+    } else {
+        match rest.rsplit_once(':') {
+            Some((host, port)) if valid_port_suffix(port) => host,
+            Some(_) => return false,
+            None => rest,
+        }
+    };
+    host.eq_ignore_ascii_case("127.0.0.1")
+        || host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
 }
 
 /// Extracts an allowed `Origin` from a raw (possibly incomplete) request head.
@@ -704,6 +713,7 @@ mod tests {
             "127.0.0.1:18787",
             "localhost",
             "localhost:18787",
+            "localhost:65535",
             "[::1]",
             "[::1]:18787",
         ] {
@@ -715,8 +725,11 @@ mod tests {
             "10.0.0.1:18787",
             "[::1",
             "localhost:",
+            "localhost:65536",
             "127.0.0.1:",
+            "127.0.0.1:99999",
             "[::1]:",
+            "[::1]:99999",
             "[::1]:garbage",
             "localhost:80:80",
             "",
@@ -732,11 +745,14 @@ mod tests {
             "http://localhost:5173",
             "http://127.0.0.1",
             "http://localhost",
+            "http://[::1]",
+            "http://[::1]:8787",
         ] {
             assert!(is_allowed_origin(allowed), "{allowed} should be allowed");
         }
         for rejected in [
             "https://127.0.0.1:8787",
+            "https://[::1]:8787",
             "http://example.com",
             "http://127.0.0.1.evil.example",
             "http://localhost.evil.example:80",
@@ -745,9 +761,15 @@ mod tests {
             "http://127.0.0.1/path",
             "http://user@127.0.0.1:80",
             "http://127.0.0.1:8787\r\nX-Injected: 1",
+            "http://[::1]:",
+            "http://[::1]:99999",
+            "http://[::1]:abc",
+            "http://[::1",
+            "http://[::1]extra",
+            "http://[::2]:8787",
+            "http://[::1]:8787/path",
             "null",
             "",
-            "http://[::1]:8787",
         ] {
             assert!(
                 !is_allowed_origin(rejected),
