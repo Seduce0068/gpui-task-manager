@@ -14,8 +14,6 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.100"
 license = "AGPL-3.0-or-later"
-authors = ["gpui-task-manager contributors"]
-description = "A cross-platform, browser-capable system task manager built with GPUI"
 
 [workspace.dependencies]
 # Dependency version/feature audit policy (see notes/dependency-audit.md):
