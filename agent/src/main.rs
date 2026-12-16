@@ -289,7 +289,7 @@ fn read_token_file(path: &std::path::Path) -> Result<String, String> {
     {
         use std::io::Read;
         use std::os::unix::fs::PermissionsExt;
-        let mut file = std::fs::File::open(path)
+        let file = std::fs::File::open(path)
             .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
         let mode = file
             .metadata()
@@ -326,7 +326,7 @@ fn read_token_file(path: &std::path::Path) -> Result<String, String> {
         if token.is_empty() {
             return Err(format!("トークンファイルが空です: {}", path.display()));
         }
-        return Ok(token.to_string());
+        Ok(token.to_string())
     }
     #[cfg(not(unix))]
     {
