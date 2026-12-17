@@ -1009,114 +1009,125 @@ impl TaskManagerApp {
             v_flex()
                 .min_w_0()
                 .items_start()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("header-title")
-                                    .role(Role::Heading)
-                                    .aria_level(1)
-                                    .aria_label("GPUI タスクマネージャー（Web 版）")
-                                    .text_xl()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("GPUI タスクマネージャー"),
-                            )
-                            .child(accessible_pill(
-                                "header-browser",
-                                "ブラウザ版",
-                                palette().base,
-                                palette().blue,
-                                "ブラウザ版（読み取り専用）",
-                            )),
-                    )
-                    .child(div().text_xs().text_color(rgb(on_fill_text_color(palette().muted, palette().base))).child(
-                        "gpui 0.3.0 / wasm32-unknown-unknown / wgpu (WebGPU→WebGL2 fallback)",
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .items_end()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(palette().text))
-                                    .child(hostname),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
-                                    .child(format!("{os} / {kernel}")),
-                            ),
-                    )
-                    .child(accessible_pill(
-                        "header-mode",
-                        mode_label,
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("header-title")
+                                .role(Role::Heading)
+                                .aria_level(1)
+                                .aria_label("GPUI タスクマネージャー（Web 版）")
+                                .text_xl()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .child("GPUI タスクマネージャー"),
+                        )
+                        .child(accessible_pill(
+                            "header-browser",
+                            "ブラウザ版",
+                            palette().base,
+                            palette().blue,
+                            "ブラウザ版（読み取り専用）",
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
+                        .child(
+                            "gpui 0.3.0 / wasm32-unknown-unknown / wgpu (WebGPU→WebGL2 fallback)",
+                        ),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    v_flex()
+                        .items_end()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette().text))
+                                .child(hostname),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().base,
+                                )))
+                                .child(format!("{os} / {kernel}")),
+                        ),
+                )
+                .child(accessible_pill(
+                    "header-mode",
+                    mode_label,
+                    palette().base,
+                    mode_color,
+                    if live {
+                        "データ源: ライブ（エージェント経由）"
+                    } else {
+                        "データ源: デモ"
+                    },
+                ))
+                .children(show_stale.then(|| {
+                    accessible_pill(
+                        "header-stale",
+                        "stale (旧データ)",
                         palette().base,
-                        mode_color,
-                        if live {
-                            "データ源: ライブ（エージェント経由）"
-                        } else {
-                            "データ源: デモ"
-                        },
-                    ))
-                    .children(show_stale.then(|| {
-                        accessible_pill(
-                            "header-stale",
-                            "stale (旧データ)",
-                            palette().base,
-                            palette().yellow,
-                            "表示中のデータは古いです",
-                        )
-                    }))
-                    .children((!platform.supports(Section::ProcessControl)).then(|| {
-                        accessible_pill(
-                            "header-readonly",
-                            "読み取り専用",
-                            palette().base,
-                            palette().red,
-                            READONLY_PILL_ARIA,
-                        )
-                    }))
-                    .child(
-                        // 固定幅にしてヘッダー右端からの座標を決め打ちできるようにする
-                        // （CDP 検証スクリプトがこのボタンをクリックする）。
-                        div()
-                            .id("toggle-theme-web")
-                            .role(Role::Button)
-                            .aria_label(format!(
-                                "テーマを切り替える。現在 {theme_now}、押すと {theme_next} に変更"
-                            ))
-                            .w(px(56.0))
-                            .py_1()
-                            .rounded_md()
-                            .text_xs()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(rgb(palette().surface))
-                            .bg(rgb(palette().surface_hi))
-                            .text_color(rgb(on_fill_text_color(palette().text, palette().surface_hi)))
-                            .hover(|style| style.bg(rgb(palette().surface)))
-                            .on_click(cx.listener(|this, _event, window, cx| {
-                                this.focus_handle.focus(window, cx);
-                                let new_theme = match theme() {
-                                    tm_viewmodel::Theme::Dark => tm_viewmodel::Theme::Light,
-                                    tm_viewmodel::Theme::Light => tm_viewmodel::Theme::Dark,
-                                };
-                                set_theme(new_theme);
-                                this.persist_settings();
-                                this.sync_proof_dom();
-                                cx.notify();
-                            }))
-                            .child(theme_next),
-                    ),
-            )
+                        palette().yellow,
+                        "表示中のデータは古いです",
+                    )
+                }))
+                .children((!platform.supports(Section::ProcessControl)).then(|| {
+                    accessible_pill(
+                        "header-readonly",
+                        "読み取り専用",
+                        palette().base,
+                        palette().red,
+                        READONLY_PILL_ARIA,
+                    )
+                }))
+                .child(
+                    // 固定幅にしてヘッダー右端からの座標を決め打ちできるようにする
+                    // （CDP 検証スクリプトがこのボタンをクリックする）。
+                    div()
+                        .id("toggle-theme-web")
+                        .role(Role::Button)
+                        .aria_label(format!(
+                            "テーマを切り替える。現在 {theme_now}、押すと {theme_next} に変更"
+                        ))
+                        .w(px(56.0))
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .cursor_pointer()
+                        .border_1()
+                        .border_color(rgb(palette().surface))
+                        .bg(rgb(palette().surface_hi))
+                        .text_color(rgb(on_fill_text_color(
+                            palette().text,
+                            palette().surface_hi,
+                        )))
+                        .hover(|style| style.bg(rgb(palette().surface)))
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            let new_theme = match theme() {
+                                tm_viewmodel::Theme::Dark => tm_viewmodel::Theme::Light,
+                                tm_viewmodel::Theme::Light => tm_viewmodel::Theme::Dark,
+                            };
+                            set_theme(new_theme);
+                            this.persist_settings();
+                            this.sync_proof_dom();
+                            cx.notify();
+                        }))
+                        .child(theme_next),
+                ),
+        )
     }
 
     // -------------------------------------------------------------- overview
