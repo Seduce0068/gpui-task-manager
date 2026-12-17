@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   gates:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@v1
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@30472502bec657b6f6bbc7b113e66d9147369de6 # v1
     with:
       working_directory: .
       apt_packages: |
