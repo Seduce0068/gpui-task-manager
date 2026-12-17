@@ -1184,7 +1184,13 @@ impl TaskManagerApp {
                     max_rate,
                     palette().peach,
                     14.0,
-                )),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(format!("上限 {}", format::format_rate(max_rate as u64))),
+                ),
         )
         .h(px(OVERVIEW_CARD_HEIGHT))
         .flex_1()
@@ -1211,7 +1217,7 @@ impl TaskManagerApp {
             .collect();
 
         let mut system_body = v_flex()
-            .gap_2()
+            .gap_1()
             .child(kv("ホスト", summary.hostname.clone()))
             .child(kv("稼働時間", format::format_duration(summary.uptime_secs)))
             .child(kv("プロセス", format::format_count(summary.process_count)))
@@ -1236,10 +1242,10 @@ impl TaskManagerApp {
                     component.critical_c,
                 ) {
                     (Some(t), Some(max), Some(crit)) => {
-                        format!("{t:.0}°C (max {max:.0}°C / crit {crit:.0}°C)")
+                        format!("{t:.0}°C (max {max:.0}° / crit {crit:.0}°)")
                     }
-                    (Some(t), Some(max), None) => format!("{t:.0}°C (max {max:.0}°C)"),
-                    (Some(t), None, Some(crit)) => format!("{t:.0}°C (crit {crit:.0}°C)"),
+                    (Some(t), Some(max), None) => format!("{t:.0}°C (max {max:.0}°)"),
+                    (Some(t), None, Some(crit)) => format!("{t:.0}°C (crit {crit:.0}°)"),
                     (Some(t), None, None) => format!("{t:.0}°C"),
                     _ => "—".to_string(),
                 };
@@ -1543,8 +1549,10 @@ impl TaskManagerApp {
                 .id(("header", index))
                 .flex()
                 .items_center()
+                .when(is_numeric_column(key), |this| this.justify_end())
                 .cursor_pointer()
                 .text_xs()
+                .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
                 .text_color(rgb(if active {
                     on_fill_text_color(palette().blue, palette().mantle)
                 } else {
@@ -1675,6 +1683,31 @@ impl TaskManagerApp {
         } else {
             0.0
         };
+        let row_bg = if selected {
+            palette().surface
+        } else {
+            palette().base
+        };
+        let cpu_tint = cpu_cell_bg(cpu, selected);
+        let cpu_bg = cpu_tint.unwrap_or(row_bg);
+        let mem_tint = memory_cell_bg(memory, selected);
+        let mem_bg = mem_tint.unwrap_or(row_bg);
+        let status_cell = if status_uses_pill(status) {
+            div().w(px(COL_STATUS)).flex().items_center().child(pill(
+                status.label(),
+                status_color(status),
+                palette().surface,
+            ))
+        } else {
+            div()
+                .w(px(COL_STATUS))
+                .flex()
+                .items_center()
+                .px_2()
+                .text_xs()
+                .text_color(rgb(on_fill_text_color(palette().muted, row_bg)))
+                .child(status.label())
+        };
 
         Some(
             div()
@@ -1723,10 +1756,7 @@ impl TaskManagerApp {
                                     .justify_center()
                                     .rounded_sm()
                                     .text_xs()
-                                    .text_color(rgb(on_fill_text_color(
-                                        palette().subtext,
-                                        palette().surface,
-                                    )))
+                                    .text_color(rgb(on_fill_text_color(palette().subtext, row_bg)))
                                     .hover(|style| style.bg(rgb(palette().surface_hi)))
                                     .on_click(cx.listener(move |this, _event, window, cx| {
                                         this.focus_handle.focus(window, cx);
@@ -1739,11 +1769,12 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(if selected {
-                                    palette().text
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
                                 } else {
-                                    on_fill_text_color(palette().subtext, palette().surface)
-                                }))
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(on_fill_text_color(palette().text, row_bg)))
                                 .max_w(px(200.0))
                                 .truncate()
                                 .child(name),
@@ -1751,10 +1782,7 @@ impl TaskManagerApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(on_fill_text_color(
-                                    palette().dim,
-                                    palette().surface,
-                                )))
+                                .text_color(rgb(on_fill_text_color(palette().dim, row_bg)))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1764,50 +1792,66 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .w(px(COL_CPU))
+                        .h(px(ROW_HEIGHT - 6.0))
+                        .px_1()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .when_some(cpu_tint, |this, tint| this.bg(rgb(tint)))
                         .text_sm()
+                        .when(cpu >= CPU_ELEVATED_PERCENT, |this| {
+                            this.font_weight(FontWeight::SEMIBOLD)
+                        })
                         // `f32::min(NaN, 100.0)` returns 100.0 (red) while the
                         // label shows 0.0%; usage_color already handles NaN.
-                        .text_color(rgb(on_fill_text_color(usage_color(cpu), palette().surface)))
+                        .text_color(rgb(on_fill_text_color(usage_color(cpu), cpu_bg)))
                         .child(format::format_cpu_percent(cpu)),
                 )
                 .child(
                     div()
                         .w(px(COL_MEMORY))
+                        .h(px(ROW_HEIGHT - 6.0))
+                        .px_1()
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .when_some(mem_tint, |this, tint| this.bg(rgb(tint)))
                         .text_sm()
-                        .text_color(rgb(on_fill_text_color(
-                            palette().subtext,
-                            palette().surface,
-                        )))
+                        .when(memory >= MEMORY_ELEVATED_BYTES, |this| {
+                            this.font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .text_color(rgb(on_fill_text_color(memory_usage_color(memory), mem_bg)))
                         .child(format::format_bytes(memory)),
                 )
                 .child(
                     div()
                         .w(px(COL_PID))
+                        .flex()
+                        .items_center()
+                        .justify_end()
                         .text_xs()
-                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
+                        .text_color(rgb(on_fill_text_color(palette().muted, row_bg)))
                         .child(pid.to_string()),
                 )
                 .child(
                     div()
                         .w(px(COL_USER))
                         .text_xs()
-                        .text_color(rgb(on_fill_text_color(
-                            palette().subtext,
-                            palette().surface,
-                        )))
+                        .text_color(rgb(on_fill_text_color(palette().subtext, row_bg)))
                         .truncate()
                         .child(user),
                 )
-                .child(div().w(px(COL_STATUS)).child(pill(
-                    status.label(),
-                    status_color(status),
-                    palette().surface,
-                )))
+                .child(status_cell)
                 .child(
                     div()
                         .w(px(COL_THREADS))
+                        .flex()
+                        .items_center()
+                        .justify_end()
                         .text_xs()
-                        .text_color(rgb(on_fill_text_color(palette().muted, palette().surface)))
+                        .text_color(rgb(on_fill_text_color(palette().muted, row_bg)))
                         .child(
                             threads
                                 .map(|threads| threads.to_string())
@@ -2661,6 +2705,26 @@ fn status_color(status: ProcessStatus) -> u32 {
         ProcessStatus::Tracing => palette().mauve,
         ProcessStatus::Unknown => palette().dim,
     }
+}
+
+/// Only active or abnormal scheduler states get a pill badge in the table so
+/// sleeping/idle rows do not create a wall of identical grey pills.
+fn status_uses_pill(status: ProcessStatus) -> bool {
+    matches!(
+        status,
+        ProcessStatus::Running
+            | ProcessStatus::Stopped
+            | ProcessStatus::Zombie
+            | ProcessStatus::Tracing
+    )
+}
+
+/// Numeric columns are right-aligned in both the table header and process rows.
+fn is_numeric_column(key: SortKey) -> bool {
+    matches!(
+        key,
+        SortKey::Cpu | SortKey::Memory | SortKey::VirtualMemory | SortKey::Pid | SortKey::Threads
+    )
 }
 
 /// Process-lifetime cache of `HOME` and `USER`/`LOGNAME` used by redaction.
@@ -3834,5 +3898,33 @@ mod tests {
                 >= 3,
             "EntityInputHandler must guard accepts_text_input, replace_text_in_range, and replace_and_mark_text_in_range"
         );
+    }
+
+    #[test]
+    fn status_uses_pill_only_for_active_or_abnormal_states() {
+        use crate::app::status_uses_pill;
+        use tm_core::ProcessStatus;
+
+        assert!(status_uses_pill(ProcessStatus::Running));
+        assert!(status_uses_pill(ProcessStatus::Stopped));
+        assert!(status_uses_pill(ProcessStatus::Zombie));
+        assert!(status_uses_pill(ProcessStatus::Tracing));
+        assert!(!status_uses_pill(ProcessStatus::Sleeping));
+        assert!(!status_uses_pill(ProcessStatus::Idle));
+        assert!(!status_uses_pill(ProcessStatus::Unknown));
+    }
+
+    #[test]
+    fn numeric_columns_are_right_aligned() {
+        use crate::app::is_numeric_column;
+        use tm_core::SortKey;
+
+        assert!(is_numeric_column(SortKey::Cpu));
+        assert!(is_numeric_column(SortKey::Memory));
+        assert!(is_numeric_column(SortKey::Pid));
+        assert!(is_numeric_column(SortKey::Threads));
+        assert!(!is_numeric_column(SortKey::Name));
+        assert!(!is_numeric_column(SortKey::User));
+        assert!(!is_numeric_column(SortKey::Status));
     }
 }
