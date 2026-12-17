@@ -1892,6 +1892,12 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("set 0644");
         let error = read_token_file(&path).expect_err("0644 must be rejected");
         assert!(error.contains("0600"), "{error}");
+        for mode in [0o620, 0o602] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode))
+                .expect("set group/other writable mode");
+            let error = read_token_file(&path).expect_err("group/other writable must be rejected");
+            assert!(error.contains("0600"), "{error}");
+        }
         let _ = std::fs::remove_file(&path);
     }
 
