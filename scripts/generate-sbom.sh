@@ -5,24 +5,21 @@
 # Requires: cargo-cyclonedx (`cargo install cargo-cyclonedx`).
 #
 # Usage: bash scripts/generate-sbom.sh [output-dir]
-#
-# Idempotency: stale SBOMs from earlier runs are removed before collection,
-# so repeated runs yield the same file set instead of accumulating copies.
-# Only filenames owned by this script are removed; unrelated files in the
-# output directory are preserved.
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "${repo_root}"
 
+if ! command -v cargo-cyclonedx >/dev/null 2>&1; then
+  echo 'cargo-cyclonedx is not installed; skipping SBOM generation.'
+  echo 'Install with: cargo install cargo-cyclonedx'
+  exit 0
+fi
+
 out_arg="${1:-${repo_root}/target/sbom}"
 mkdir -p -- "${out_arg}"
 out_dir="$(cd -- "${out_arg}" && pwd -P)"
 
-# `find .` emits ./relative paths. Normalise the output directory to the same
-# form so it can be pruned whether the caller passed a relative path, an
-# absolute path, or a path containing `..`. An output directory outside the
-# repository needs no pruning because `find` never descends into it.
 case "${out_dir}" in
 "${repo_root}"/*) out_rel="${out_dir#"${repo_root}/"}" ;;
 *) out_rel="" ;;
@@ -33,22 +30,17 @@ else
   prune=()
 fi
 
-# Drop stale artefacts before generating: per-member originals possibly left
-# by an interrupted run, and this script's top-level outputs in out_dir.
-# Use -exec rm instead of -delete: -delete implies -depth, which would disable
-# the -prune guard protecting out_dir.
+stage_dir="$(mktemp -d)"
+cleanup() {
+  rm -rf -- "${stage_dir}"
+  find . "${prune[@]}" -type f \( -name 'sbom-root*.json' -o -name 'sbom-web*.json' \) \
+    -exec rm -f -- {} +
+}
+trap cleanup EXIT
+
+# Remove only stale per-member scratch originals before generating; keep out_dir intact until staging succeeds.
 find . "${prune[@]}" -type f \( -name 'sbom-root*.json' -o -name 'sbom-web*.json' \) \
   -exec rm -f -- {} +
-find "${out_dir}" -maxdepth 1 -type f \
-  \( -name 'sbom-root*.json' -o -name '*__sbom-root*.json' \
-  -o -name 'sbom-web*.json' -o -name '*__sbom-web*.json' \
-  -o -name 'bom.json' -o -name '*__bom.json' \) -exec rm -f -- {} +
-
-if ! command -v cargo-cyclonedx >/dev/null 2>&1; then
-  echo 'cargo-cyclonedx is not installed; skipping SBOM generation.'
-  echo 'Install with: cargo install cargo-cyclonedx'
-  exit 0
-fi
 
 echo "==> generating SBOMs in ${out_dir}"
 
@@ -63,15 +55,12 @@ if [ -f web/Cargo.toml ]; then
   )
 fi
 
-# cargo-cyclonedx writes one `<override-filename>.json` per workspace member
-# next to its Cargo.toml. Collect them into out_dir, keeping the member path
-# in the name to avoid basename collisions. Sorting makes the order stable.
 declare -a sbom_files=()
 while IFS= read -r -d '' file; do
   sbom_files+=("${file}")
 done < <(
   find . "${prune[@]}" -type f \
-    \( -name 'sbom-root*.json' -o -name 'sbom-web*.json' -o -name 'bom.json' \) \
+    \( -name 'sbom-root*.json' -o -name 'sbom-web*.json' \) \
     -print0 | sort -z
 )
 
@@ -83,7 +72,7 @@ fi
 for file in "${sbom_files[@]}"; do
   rel="${file#./}"
   name="${rel//\//__}"
-  dest="${out_dir}/${name}"
+  dest="${stage_dir}/${name}"
   if [ -e "${dest}" ]; then
     echo "SBOM name collision: ${dest}" >&2
     exit 1
@@ -91,10 +80,12 @@ for file in "${sbom_files[@]}"; do
   cp -- "${file}" "${dest}"
 done
 
-# Remove the per-member originals (script-specific names only) so the working
-# tree stays clean; generic names like bom.json are left untouched.
-find . "${prune[@]}" -type f \( -name 'sbom-root*.json' -o -name 'sbom-web*.json' \) \
-  -exec rm -f -- {} +
+# Replace previous SBOM outputs only after all new files are validated and staged.
+find "${out_dir}" -maxdepth 1 -type f \
+  \( -name 'sbom-root*.json' -o -name '*__sbom-root*.json' \
+  -o -name 'sbom-web*.json' -o -name '*__sbom-web*.json' \
+  -o -name 'bom.json' -o -name '*__bom.json' \) -exec rm -f -- {} +
+cp -- "${stage_dir}"/* "${out_dir}/"
 
 echo "SBOM generation complete: ${#sbom_files[@]} file(s)."
 ls -lh "${out_dir}"
