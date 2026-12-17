@@ -201,9 +201,13 @@ where
 {
     match inline_value {
         Some(value) => Ok(value),
-        None => args
-            .next()
-            .ok_or_else(|| format!("{flag} には値が必要です")),
+        None => match args.next() {
+            Some(value) if value.starts_with('-') => Err(format!(
+                "{flag} の値がフラグ形式です（--flag=value 形式で指定してください）"
+            )),
+            Some(value) => Ok(value),
+            None => Err(format!("{flag} には値が必要です")),
+        },
     }
 }
 

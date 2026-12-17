@@ -214,6 +214,10 @@ pub fn parse_request(head: &[u8]) -> Result<Request, ParseError> {
         headers.push((name, value.to_string()));
     }
 
+    if version == "HTTP/1.1" && !headers.iter().any(|(name, _)| name == "host") {
+        return Err(ParseError::Malformed);
+    }
+
     Ok(Request {
         method: method.to_string(),
         path,
@@ -523,8 +527,8 @@ mod tests {
 
     #[test]
     fn splits_path_and_query() {
-        let request =
-            parse_request(b"GET /api/v1/snapshot?token=abc HTTP/1.1").expect("valid request");
+        let request = parse_request(b"GET /api/v1/snapshot?token=abc HTTP/1.1\r\nHost: 127.0.0.1")
+            .expect("valid request");
         assert_eq!(request.path, "/api/v1/snapshot");
         assert_eq!(request.query.as_deref(), Some("token=abc"));
     }
@@ -534,16 +538,16 @@ mod tests {
         // RFC 9110 §5.1: no whitespace before the colon, no obs-fold lines,
         // and no C0 controls in values (HTAB remains legal OWS).
         for raw in [
-            &b"GET / HTTP/1.1\r\nHost : a"[..],
-            b"GET / HTTP/1.1\r\nHost\t: a",
-            "GET / HTTP/1.1\r\nHost\u{a0}: a".as_bytes(),
+            &b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nHost : a"[..],
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nHost\t: a",
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nHost\u{a0}: a".as_bytes(),
             b"GET / HTTP/1.1\r\nHost: a\r\n Authorization: Bearer x",
-            b"GET / HTTP/1.1\r\nX-Test: a\x1bb",
-            b"GET / HTTP/1.1\r\nX-Test: a\x7fb",
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\x1bb",
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\x7fb",
         ] {
             assert_eq!(parse_request(raw), Err(ParseError::Malformed), "{raw:?}");
         }
-        assert!(parse_request(b"GET / HTTP/1.1\r\nX-Test: a\tb").is_ok());
+        assert!(parse_request(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\tb").is_ok());
     }
 
     #[test]
@@ -553,7 +557,7 @@ mod tests {
             Err(ParseError::Malformed)
         );
         assert_eq!(
-            parse_request(b"GET / HTTP/1.1\r\nX-Test: a\r\nx-test: b"),
+            parse_request(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Test: a\r\nx-test: b"),
             Err(ParseError::Malformed)
         );
         // Distinct headers remain fine.
@@ -562,7 +566,9 @@ mod tests {
 
     #[test]
     fn lowercases_header_names() {
-        let request = parse_request(b"GET / HTTP/1.1\r\nAuthorization: Bearer x").expect("valid");
+        let request =
+            parse_request(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer x")
+                .expect("valid");
         assert_eq!(request.header("authorization"), Some("Bearer x"));
     }
 
@@ -588,15 +594,15 @@ mod tests {
     #[test]
     fn rejects_malformed_headers() {
         assert_eq!(
-            parse_request(b"GET / HTTP/1.1\r\nno-colon-here"),
+            parse_request(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nno-colon-here"),
             Err(ParseError::Malformed)
         );
         assert_eq!(
-            parse_request(b"GET / HTTP/1.1\r\n: empty-name"),
+            parse_request(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n: empty-name"),
             Err(ParseError::Malformed)
         );
         assert_eq!(
-            parse_request(b"GET / HTTP/1.1\r\nX: a\rb"),
+            parse_request(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX: a\rb"),
             Err(ParseError::Malformed)
         );
     }
@@ -629,7 +635,7 @@ mod tests {
     fn accepts_a_head_at_the_byte_limit() {
         // A single padded header: the terminating CRLF ends exactly at
         // MAX_HEADER_BYTES, exercising only the byte limit (not MAX_HEADERS).
-        let mut head = String::from("GET / HTTP/1.1\r\nX: ");
+        let mut head = String::from("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX: ");
         let padding = MAX_HEADER_BYTES - head.len() - 4; // + final "\r\n\r\n"
         head.push_str(&"a".repeat(padding));
         head.push_str("\r\n\r\n");
@@ -661,7 +667,7 @@ mod tests {
     fn accepts_a_head_spanning_a_read_chunk_boundary() {
         // The reader consumes 1024-byte chunks; put the terminating CRLF across
         // that boundary to verify `find_header_end` sees the accumulated buffer.
-        let mut head = String::from("GET / HTTP/1.1\r\nX: ");
+        let mut head = String::from("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX: ");
         // The header's own CRLF starts at 1023 and ends at 1024, so the final
         // empty-line CRLF sits in the next chunk: 1024 bytes "GET ... a\r\n" +
         // "\r\n" = 1026 total.
@@ -676,7 +682,7 @@ mod tests {
 
     #[test]
     fn rejects_a_head_over_the_byte_limit() {
-        let mut head = String::from("GET / HTTP/1.1\r\n");
+        let mut head = String::from("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n");
         while head.len() < MAX_HEADER_BYTES + 32 {
             head.push_str("X: 0123456789\r\n");
         }
@@ -690,8 +696,8 @@ mod tests {
 
     #[test]
     fn accepts_the_maximum_number_of_headers() {
-        let mut head = String::from("GET / HTTP/1.1");
-        for index in 0..MAX_HEADERS {
+        let mut head = String::from("GET / HTTP/1.1\r\nHost: 127.0.0.1");
+        for index in 0..MAX_HEADERS - 1 {
             head.push_str(&format!("\r\nX-{index}: v"));
         }
         assert!(parse_request(head.as_bytes()).is_ok());
