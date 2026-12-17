@@ -353,7 +353,7 @@ version = "0.2.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.ctor]]
-version = "1.0.14"
+version = "1.0.15"
 criteria = "baseline-unreviewed"
 
 [[exemptions.ctutils]]
@@ -838,7 +838,7 @@ version = "0.2.4"
 criteria = "baseline-unreviewed"
 
 [[exemptions.inventory]]
-version = "0.3.25"
+version = "0.3.26"
 criteria = "baseline-unreviewed"
 
 [[exemptions.itertools]]
@@ -934,7 +934,7 @@ version = "0.1.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.link-section]]
-version = "0.19.4"
+version = "0.19.5"
 criteria = "baseline-unreviewed"
 
 [[exemptions.linktime-proc-macro]]
@@ -2335,5 +2335,5 @@ version = "0.2.55"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zune-jpeg]]
-version = "0.5.15"
+version = "0.5.17"
 criteria = "baseline-unreviewed"
