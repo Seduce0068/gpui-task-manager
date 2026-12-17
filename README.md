@@ -11,7 +11,7 @@ Ubuntu 系デスクトップ向けの**システムタスクマネージャー**
 ![ブラウザ版（GPUI Web / wasm、ライブデータ、--redact 適用）](notes/assets/web-shell-08-final-live.png)
 
 - 第一ターゲット: **Kubuntu 2026.04 / KDE Plasma 6 / Wayland**（実機検証）
-- スタック: Rust 1.100+ / `gpui-kit =0.13.0`（`gpui-pre 0.3.16`）/ `sysinfo =0.40.5` / `rustix =1.1.6`
+- スタック: Rust 1.100+ / `gpui-kit 0.13.0`（`gpui-pre 0.3.16`）/ `sysinfo 0.40.5` / `rustix 1.1.6`
 - ライセンス: **AGPL-3.0-or-later**（第三者表示は [NOTICE.md](NOTICE.md)、以前の Apache-2.0 本文は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 
 ## GitHub

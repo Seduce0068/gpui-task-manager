@@ -546,11 +546,11 @@ URL フラグメントでトークンを渡し、`fetch` の `Authorization: Bea
 
 ## 13. ADR（Architecture Decision Records）
 
-### ADR-001: GPUI スタックに `gpui-kit 0.9.1` を採用
+### ADR-001: GPUI スタックに `gpui-kit 0.13.0` を採用
 
 - 状況: 公式 `gpui` crate は 2025-10 以降更新が止まっている。Zed 本体の GPUI は
   crates.io に公開されていない。
-- 決定: `gpui-kit = "=0.9.1"`（内部で `gpui-pre =0.3.12`、Zed GPUI スナップショット）
+- 決定: `gpui-kit = "0.13"`（内部で `gpui-pre 0.3.16`、Zed GPUI スナップショット）
   を`Cargo.lock` で固定し、コミットする。
 - 理由: 単一依存で版が揃う、DataTable/VirtualList/Theme などの部品が揃う、
   Apache-2.0、商用アプリでの実績。
