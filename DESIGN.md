@@ -444,7 +444,7 @@ PID の別プロセスが起動する可能性がある。対策を多層化す�
   追加すれば、ブラウザと同じデータ経路をネイティブでも使える。
 - **エージェント API**: `WIRE_SCHEMA_VERSION` で版管理。Glances / node_exporter
   互換アダプタは「別のプローブ実装」として追加できる。
-- **テーマ**: `theme.rs` のパレット（Dark = Catppuccin Mocha / Light = Catppuccin Latte）を
+- **テーマ**: `theme.rs` のパレット（Dark = Catppuccin Mocha / Light = 高コントラスト・ライト）を
   実行時に切り替える。ネイティブ版・ブラウザ版ともヘッダーの切替ボタンと
   `Settings.theme` の永続化まで実装済み（ブラウザ版は `localStorage`）。
 

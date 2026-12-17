@@ -54,7 +54,7 @@ Ubuntu 系デスクトップ向けの**システムタスクマネージャー**
 - 依存監査（cargo-deny / cargo audit）と Dependabot による週次更新
 - ブラウザ版（読み取り専用）: `web/` + `poc-wasm/`。ローカルエージェント経由で
   実データを表示（wasm / GPUI Web）
-- **ライトテーマ（Catppuccin Latte）**: ネイティブ版・ブラウザ版ともヘッダーの「ライト/ダーク」ボタンで切替、設定に永続化（ブラウザ版は `localStorage`）
+- **ライトテーマ（高コントラスト・ライト / WCAG AA 適合）**: ネイティブ版・ブラウザ版ともヘッダーの「ライト/ダーク」ボタンで切替、設定に永続化（ブラウザ版は `localStorage`）
 
 ## クイックスタート（Kubuntu / Wayland）
 

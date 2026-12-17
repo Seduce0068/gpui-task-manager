@@ -1189,7 +1189,10 @@ impl TaskManagerApp {
                     div()
                         .text_xs()
                         .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
-                        .child(format!("上限 {}", format::format_rate(max_rate as u64))),
+                        .child(format!(
+                            "スケール上限 {}",
+                            format::format_rate(max_rate as u64)
+                        )),
                 ),
         )
         .h(px(OVERVIEW_CARD_HEIGHT))
@@ -1549,7 +1552,7 @@ impl TaskManagerApp {
                 .id(("header", index))
                 .flex()
                 .items_center()
-                .when(is_numeric_column(key), |this| this.justify_end())
+                .when(is_numeric_column(key), |this| this.justify_end().px_1())
                 .cursor_pointer()
                 .text_xs()
                 .when(active, |this| this.font_weight(FontWeight::SEMIBOLD))
@@ -1804,8 +1807,8 @@ impl TaskManagerApp {
                             this.font_weight(FontWeight::SEMIBOLD)
                         })
                         // `f32::min(NaN, 100.0)` returns 100.0 (red) while the
-                        // label shows 0.0%; usage_color already handles NaN.
-                        .text_color(rgb(on_fill_text_color(usage_color(cpu), cpu_bg)))
+                        // label shows 0.0%; cpu_cell_color already handles NaN.
+                        .text_color(rgb(on_fill_text_color(cpu_cell_color(cpu), cpu_bg)))
                         .child(format::format_cpu_percent(cpu)),
                 )
                 .child(
@@ -1828,6 +1831,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .w(px(COL_PID))
+                        .px_1()
                         .flex()
                         .items_center()
                         .justify_end()
@@ -1847,6 +1851,7 @@ impl TaskManagerApp {
                 .child(
                     div()
                         .w(px(COL_THREADS))
+                        .px_1()
                         .flex()
                         .items_center()
                         .justify_end()
@@ -2719,11 +2724,11 @@ fn status_uses_pill(status: ProcessStatus) -> bool {
     )
 }
 
-/// Numeric columns are right-aligned in both the table header and process rows.
+/// Rendered numeric columns are right-aligned in both the table header and process rows.
 fn is_numeric_column(key: SortKey) -> bool {
     matches!(
         key,
-        SortKey::Cpu | SortKey::Memory | SortKey::VirtualMemory | SortKey::Pid | SortKey::Threads
+        SortKey::Cpu | SortKey::Memory | SortKey::Pid | SortKey::Threads
     )
 }
 
@@ -3926,5 +3931,6 @@ mod tests {
         assert!(!is_numeric_column(SortKey::Name));
         assert!(!is_numeric_column(SortKey::User));
         assert!(!is_numeric_column(SortKey::Status));
+        assert!(!is_numeric_column(SortKey::VirtualMemory));
     }
 }

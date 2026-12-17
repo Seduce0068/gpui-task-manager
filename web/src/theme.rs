@@ -1,10 +1,11 @@
 //! Palette and small presentational helpers for the browser shell.
 //!
-//! The colours mirror the native shell's Catppuccin-inspired tokens
-//! (`app/src/theme.rs`). They are duplicated as `const`s on purpose: the wasm
-//! crate must not depend on the native app crate, which pulls in `gpui-kit`.
-//! Two variants are provided — **Dark** (Mocha) and **Light** (Latte) — and the
-//! active one is selected at runtime by [`set_theme`] and read via [`palette`].
+//! The colours mirror the native shell's tokens (`app/src/theme.rs`). They are
+//! duplicated as `const`s on purpose: the wasm crate must not depend on the
+//! native app crate, which pulls in `gpui-kit`. Two variants are provided —
+//! **Dark** (Catppuccin Mocha) and **Light** (high-contrast light surface
+//! hierarchy with WCAG AA-compliant accents) — and the active one is selected
+//! at runtime by [`set_theme`] and read via [`palette`].
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -49,23 +50,25 @@ pub const DARK: Palette = Palette {
     peach: 0xfab387,
 };
 
-/// Catppuccin Latte (light).
+/// High-contrast light palette mirroring `app/src/theme.rs`: white cards
+/// (`mantle`) on a cool-grey canvas (`base`), with semantic accents tuned to
+/// clear WCAG AA (4.5:1) on both `base` and `mantle`.
 pub const LIGHT: Palette = Palette {
-    base: 0xeff1f5,
-    mantle: 0xe6e9ef,
-    surface: 0xccd0da,
-    surface_hi: 0xbcc0cc,
-    text: 0x4c4f69,
-    subtext: 0x5c5f77,
-    muted: 0x6c6f85,
-    dim: 0x8c8fa1,
-    blue: 0x1e66f5,
-    green: 0x40a02b,
-    yellow: 0xdf8e1d,
-    red: 0xd20f39,
-    mauve: 0x8839ef,
-    teal: 0x179299,
-    peach: 0xfe640b,
+    base: 0xf3f5f9,
+    mantle: 0xffffff,
+    surface: 0xdbe0ea,
+    surface_hi: 0xc5ccd9,
+    text: 0x1e2433,
+    subtext: 0x3b4254,
+    muted: 0x555e70,
+    dim: 0x626c80,
+    blue: 0x1d5fd6,
+    green: 0x187334,
+    yellow: 0x8f5400,
+    red: 0xc41c3b,
+    mauve: 0x7230d6,
+    teal: 0x0b6e72,
+    peach: 0xb54405,
 };
 
 static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
@@ -304,8 +307,34 @@ mod tests {
     }
 
     #[test]
+    fn light_semantic_colours_preserve_hue_on_base_and_mantle() {
+        for (bg_name, bg) in [("base", LIGHT.base), ("mantle", LIGHT.mantle)] {
+            for (fg_name, fg) in [
+                ("text", LIGHT.text),
+                ("subtext", LIGHT.subtext),
+                ("muted", LIGHT.muted),
+                ("dim", LIGHT.dim),
+                ("blue", LIGHT.blue),
+                ("green", LIGHT.green),
+                ("yellow", LIGHT.yellow),
+                ("red", LIGHT.red),
+                ("mauve", LIGHT.mauve),
+                ("teal", LIGHT.teal),
+                ("peach", LIGHT.peach),
+            ] {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= WCAG_AA_NORMAL,
+                    "LIGHT {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}) is {ratio:.2}:1"
+                );
+                assert_eq!(on_fill_text_color(fg, bg), fg);
+            }
+        }
+    }
+
+    #[test]
     fn light_blue_on_surface_is_promoted_to_wcag_aa() {
-        // Settings modal active button: blue on surface is 3.18:1 in Latte.
+        // Settings modal active button: blue on surface stays below WCAG AA before correction.
         assert!(contrast_ratio(LIGHT.blue, LIGHT.surface) < WCAG_AA_NORMAL);
         let fg = filled_button_text_color(LIGHT.blue, LIGHT.surface);
         let ratio = contrast_ratio(fg, LIGHT.surface);
