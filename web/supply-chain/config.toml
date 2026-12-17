@@ -353,7 +353,7 @@ version = "0.2.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.ctor]]
-version = "1.0.14"
+version = "1.0.15"
 criteria = "baseline-unreviewed"
 
 [[exemptions.ctutils]]
@@ -838,7 +838,7 @@ version = "0.2.4"
 criteria = "baseline-unreviewed"
 
 [[exemptions.inventory]]
-version = "0.3.25"
+version = "0.3.26"
 criteria = "baseline-unreviewed"
 
 [[exemptions.itertools]]
@@ -882,7 +882,7 @@ version = "0.4.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.jobserver]]
-version = "0.1.35"
+version = "0.1.36"
 criteria = "baseline-unreviewed"
 
 [[exemptions.js-sys]]
@@ -934,7 +934,7 @@ version = "0.1.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.link-section]]
-version = "0.19.4"
+version = "0.19.5"
 criteria = "baseline-unreviewed"
 
 [[exemptions.linktime-proc-macro]]
@@ -1494,7 +1494,7 @@ version = "1.1.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.rustc-hash]]
-version = "2.1.4"
+version = "2.1.5"
 criteria = "baseline-unreviewed"
 
 [[exemptions.rustc_version]]
@@ -2311,7 +2311,7 @@ version = "2.0.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zlib-rs]]
-version = "0.6.9"
+version = "0.6.10"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zmij]]
@@ -2327,13 +2327,13 @@ version = "0.2.5"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zune-core]]
-version = "0.5.4"
+version = "0.5.5"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zune-inflate]]
-version = "0.2.54"
+version = "0.2.55"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zune-jpeg]]
-version = "0.5.15"
+version = "0.5.17"
 criteria = "baseline-unreviewed"
