@@ -993,11 +993,9 @@ impl TaskManagerApp {
         };
         let platform = self.dashboard.platform_info();
         let show_stale = is_stale(live, self.stale);
-        let (theme_now, theme_next) = if theme() == tm_viewmodel::Theme::Dark {
-            ("ダーク", "ライト")
-        } else {
-            ("ライト", "ダーク")
-        };
+        let current_theme = theme();
+        let theme_now = current_theme.label();
+        let theme_next = current_theme.next().label();
 
         let bar = h_flex().justify_between().flex_shrink_0();
         let bar = if layout.narrow {
@@ -1105,10 +1103,7 @@ impl TaskManagerApp {
                             .hover(|style| style.bg(rgb(palette().surface)))
                             .on_click(cx.listener(|this, _event, window, cx| {
                                 this.focus_handle.focus(window, cx);
-                                let new_theme = match theme() {
-                                    tm_viewmodel::Theme::Dark => tm_viewmodel::Theme::Light,
-                                    tm_viewmodel::Theme::Light => tm_viewmodel::Theme::Dark,
-                                };
+                                let new_theme = theme().next();
                                 set_theme(new_theme);
                                 this.persist_settings();
                                 this.sync_proof_dom();
@@ -2671,10 +2666,7 @@ impl TaskManagerApp {
         let interval_ms = sampler_wait(self.dashboard.interval()).as_millis() as u64;
         let effective_interval_ms =
             sampler_wait(self.dashboard.effective_interval()).as_millis() as u64;
-        let theme_label = match theme() {
-            tm_viewmodel::Theme::Dark => "dark",
-            tm_viewmodel::Theme::Light => "light",
-        };
+        let theme_label = theme().slug();
         let proof = format!(
             "mode={mode};tick={};cpu={cpu:.1};mem={mem:.1};rows={rows};total={total};\
              filter={filter};selected_pid={selected};sort={};dir={direction};\

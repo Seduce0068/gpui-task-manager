@@ -1,10 +1,15 @@
 //! Palette and layout tokens for the native shell.
 //!
-//! Two variants are provided: **Dark** (Catppuccin Mocha) and **Light**
-//! (high-contrast light surface hierarchy with white cards on a cool-grey
-//! canvas and WCAG AA-compliant accent tokens).  The active variant is
-//! controlled at runtime via [`set_theme`] / [`theme`] and is reflected in
-//! every colour lookup through [`palette`].
+//! Six variants are provided:
+//! - **Dark** (Catppuccin Mocha)
+//! - **Light** (high-contrast light surface hierarchy with white cards on a cool-grey canvas)
+//! - **WarmLight** (warm ivory paper canvas with soft warm-white cards)
+//! - **Nord** (arctic blue-grey dark palette)
+//! - **HighContrastDark** (WCAG AAA-oriented dark palette)
+//! - **HighContrastLight** (WCAG AAA-oriented light palette)
+//!
+//! The active variant is controlled at runtime via [`set_theme`] / [`theme`]
+//! and is reflected in every colour lookup through [`palette`].
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -71,12 +76,96 @@ pub const LIGHT: Palette = Palette {
     peach: 0xb54405,
 };
 
+/// Warm paper light palette: soft ivory canvas (`base`) with warm-white cards
+/// (`mantle`) and espresso-toned ink clearing WCAG AA (4.5:1).
+pub const WARM_LIGHT: Palette = Palette {
+    base: 0xf5f0e6,
+    mantle: 0xfffdf8,
+    surface: 0xe6dfd1,
+    surface_hi: 0xd5cbb8,
+    text: 0x241e18,
+    subtext: 0x453b31,
+    muted: 0x5c5044,
+    dim: 0x675a4d,
+    blue: 0x1b56b8,
+    green: 0x1e6b34,
+    yellow: 0x8a5100,
+    red: 0xb82234,
+    mauve: 0x6e32b8,
+    teal: 0x0e686b,
+    peach: 0xa64208,
+};
+
+/// Arctic blue-grey dark palette inspired by Nord, with semantic accents tuned
+/// to clear WCAG AA (4.5:1) on both `base` and `mantle`.
+pub const NORD: Palette = Palette {
+    base: 0x242933,
+    mantle: 0x2e3440,
+    surface: 0x3b4252,
+    surface_hi: 0x4c566a,
+    text: 0xeceff4,
+    subtext: 0xd8dee9,
+    muted: 0xabb6c8,
+    dim: 0x9aa6ba,
+    blue: 0x88c0d0,
+    green: 0xa3be8c,
+    yellow: 0xebcb8b,
+    red: 0xf08c96,
+    mauve: 0xc9a8d8,
+    teal: 0x8fbcbb,
+    peach: 0xe8a586,
+};
+
+/// High-contrast dark palette targeting WCAG AAA (7.0:1) legibility on both
+/// `base` and `mantle`.
+pub const HIGH_CONTRAST_DARK: Palette = Palette {
+    base: 0x000000,
+    mantle: 0x0e1116,
+    surface: 0x1c212b,
+    surface_hi: 0x2d3545,
+    text: 0xffffff,
+    subtext: 0xe6edf3,
+    muted: 0xc2ccd8,
+    dim: 0xa6b2c2,
+    blue: 0x79c0ff,
+    green: 0x7ee787,
+    yellow: 0xffdf5d,
+    red: 0xff8a8a,
+    mauve: 0xd2a8ff,
+    teal: 0x56e4d5,
+    peach: 0xffa657,
+};
+
+/// High-contrast light palette targeting WCAG AAA (7.0:1) legibility on both
+/// `base` and `mantle`.
+pub const HIGH_CONTRAST_LIGHT: Palette = Palette {
+    base: 0xf2f4f8,
+    mantle: 0xffffff,
+    surface: 0xd8dde8,
+    surface_hi: 0xbac3d4,
+    text: 0x000000,
+    subtext: 0x1a202c,
+    muted: 0x2d3748,
+    dim: 0x3b4557,
+    blue: 0x0041a8,
+    green: 0x085722,
+    yellow: 0x6b3b00,
+    red: 0x990f24,
+    mauve: 0x4f189c,
+    teal: 0x005256,
+    peach: 0x852c00,
+};
+
 static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
 
 /// Returns the currently active theme.
 pub fn theme() -> Theme {
     match CURRENT_THEME.load(Ordering::Relaxed) {
         1 => Theme::Light,
+        2 => Theme::WarmLight,
+        3 => Theme::Nord,
+        4 => Theme::HighContrastDark,
+        5 => Theme::HighContrastLight,
         _ => Theme::Dark,
     }
 }
@@ -86,16 +175,30 @@ pub fn set_theme(t: Theme) {
     let value = match t {
         Theme::Dark => 0u8,
         Theme::Light => 1u8,
+        Theme::WarmLight => 2u8,
+        Theme::Nord => 3u8,
+        Theme::HighContrastDark => 4u8,
+        Theme::HighContrastLight => 5u8,
     };
     CURRENT_THEME.store(value, Ordering::Relaxed);
 }
 
-/// Returns the palette for the currently active theme.
-pub fn palette() -> &'static Palette {
-    match theme() {
+/// Returns the palette for any specific [`Theme`] variant (useful for theme
+/// preview swatches without mutating global state).
+pub const fn palette_for(t: Theme) -> &'static Palette {
+    match t {
         Theme::Dark => &DARK,
         Theme::Light => &LIGHT,
+        Theme::WarmLight => &WARM_LIGHT,
+        Theme::Nord => &NORD,
+        Theme::HighContrastDark => &HIGH_CONTRAST_DARK,
+        Theme::HighContrastLight => &HIGH_CONTRAST_LIGHT,
     }
+}
+
+/// Returns the palette for the currently active theme.
+pub fn palette() -> &'static Palette {
+    palette_for(theme())
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +206,8 @@ pub fn palette() -> &'static Palette {
 // ---------------------------------------------------------------------------
 
 pub const WCAG_AA_NORMAL: f64 = 4.5;
+#[cfg(test)]
+pub const WCAG_AAA_NORMAL: f64 = 7.0;
 
 /// Linearises one 8-bit sRGB channel for WCAG relative-luminance math.
 ///
@@ -219,18 +324,30 @@ pub fn memory_usage_color(bytes: u64) -> u32 {
     }
 }
 
+/// Heat-tint fill for elevated or high resource cells in the active theme.
+fn heat_tint_bg(high: bool) -> u32 {
+    match (theme(), high) {
+        (Theme::Light, true) => 0xfde8ec,
+        (Theme::Light, false) => 0xfef4dc,
+        (Theme::WarmLight, true) => 0xfbe5e0,
+        (Theme::WarmLight, false) => 0xfaf0d2,
+        (Theme::HighContrastLight, true) => 0xf9dfe4,
+        (Theme::HighContrastLight, false) => 0xfcf0cc,
+        (Theme::Nord, true) => 0x3b2833,
+        (Theme::Nord, false) => 0x38362a,
+        (Theme::HighContrastDark, true) => 0x38131d,
+        (Theme::HighContrastDark, false) => 0x33290e,
+        (Theme::Dark, true) => 0x351c28,
+        (Theme::Dark, false) => 0x322a1b,
+    }
+}
+
 /// Subtle heat-tint background for high-CPU process cells on unselected rows.
 pub fn cpu_cell_bg(percent: f32, selected: bool) -> Option<u32> {
     if selected || !percent.is_finite() || percent < CPU_ELEVATED_PERCENT {
         return None;
     }
-    let high = percent >= CPU_HIGH_PERCENT;
-    Some(match (theme(), high) {
-        (Theme::Light, true) => 0xfde8ec,
-        (Theme::Light, false) => 0xfef4dc,
-        (Theme::Dark, true) => 0x351c28,
-        (Theme::Dark, false) => 0x322a1b,
-    })
+    Some(heat_tint_bg(percent >= CPU_HIGH_PERCENT))
 }
 
 /// Subtle heat-tint background for high-memory process cells on unselected rows.
@@ -238,13 +355,7 @@ pub fn memory_cell_bg(bytes: u64, selected: bool) -> Option<u32> {
     if selected || bytes < MEMORY_ELEVATED_BYTES {
         return None;
     }
-    let high = bytes >= MEMORY_HIGH_BYTES;
-    Some(match (theme(), high) {
-        (Theme::Light, true) => 0xfde8ec,
-        (Theme::Light, false) => 0xfef4dc,
-        (Theme::Dark, true) => 0x351c28,
-        (Theme::Dark, false) => 0x322a1b,
-    })
+    Some(heat_tint_bg(bytes >= MEMORY_HIGH_BYTES))
 }
 
 /// UTC clock label for a Unix timestamp (no timezone dependency).
@@ -332,16 +443,19 @@ mod tests {
     #[test]
     fn heat_tints_only_apply_to_elevated_unselected_cells() {
         let _guard = ThemeGuard::new();
-        assert_eq!(cpu_cell_bg(10.0, false), None);
-        assert_eq!(cpu_cell_bg(90.0, true), None);
-        assert_eq!(cpu_cell_bg(f32::NAN, false), None);
-        assert!(cpu_cell_bg(30.0, false).is_some());
-        assert!(cpu_cell_bg(90.0, false).is_some());
+        for variant in Theme::ALL {
+            set_theme(variant);
+            assert_eq!(cpu_cell_bg(10.0, false), None);
+            assert_eq!(cpu_cell_bg(90.0, true), None);
+            assert_eq!(cpu_cell_bg(f32::NAN, false), None);
+            assert!(cpu_cell_bg(30.0, false).is_some());
+            assert!(cpu_cell_bg(90.0, false).is_some());
 
-        assert_eq!(memory_cell_bg(128 * 1024 * 1024, false), None);
-        assert_eq!(memory_cell_bg(MEMORY_HIGH_BYTES, true), None);
-        assert!(memory_cell_bg(MEMORY_ELEVATED_BYTES, false).is_some());
-        assert!(memory_cell_bg(MEMORY_HIGH_BYTES, false).is_some());
+            assert_eq!(memory_cell_bg(128 * 1024 * 1024, false), None);
+            assert_eq!(memory_cell_bg(MEMORY_HIGH_BYTES, true), None);
+            assert!(memory_cell_bg(MEMORY_ELEVATED_BYTES, false).is_some());
+            assert!(memory_cell_bg(MEMORY_HIGH_BYTES, false).is_some());
+        }
     }
 
     #[test]
@@ -353,41 +467,79 @@ mod tests {
     #[test]
     fn set_theme_switches_palette() {
         let _guard = ThemeGuard::new();
-        set_theme(tm_viewmodel::Theme::Light);
-        assert_eq!(palette().base, LIGHT.base);
-        set_theme(tm_viewmodel::Theme::Dark);
-        assert_eq!(palette().base, DARK.base);
+        for variant in Theme::ALL {
+            set_theme(variant);
+            assert_eq!(theme(), variant);
+            assert_eq!(palette().base, palette_for(variant).base);
+        }
     }
 
     #[test]
-    fn light_semantic_colours_preserve_hue_on_base_and_mantle() {
-        // Light theme accent and muted tokens must clear WCAG AA on both base
-        // (table rows) and mantle (cards) so `on_fill_text_color` preserves
-        // semantic colour coding instead of collapsing everything to black.
-        for (bg_name, bg) in [("base", LIGHT.base), ("mantle", LIGHT.mantle)] {
-            for (fg_name, fg) in [
-                ("text", LIGHT.text),
-                ("subtext", LIGHT.subtext),
-                ("muted", LIGHT.muted),
-                ("dim", LIGHT.dim),
-                ("blue", LIGHT.blue),
-                ("green", LIGHT.green),
-                ("yellow", LIGHT.yellow),
-                ("red", LIGHT.red),
-                ("mauve", LIGHT.mauve),
-                ("teal", LIGHT.teal),
-                ("peach", LIGHT.peach),
-            ] {
-                let ratio = contrast_ratio(fg, bg);
-                assert!(
-                    ratio >= WCAG_AA_NORMAL,
-                    "LIGHT {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}) is {ratio:.2}:1 (< {WCAG_AA_NORMAL})"
-                );
-                assert_eq!(
-                    on_fill_text_color(fg, bg),
-                    fg,
-                    "LIGHT {fg_name} on {bg_name} unexpectedly fell back"
-                );
+    fn light_and_nord_semantic_colours_preserve_hue_on_base_and_mantle() {
+        // Light, WarmLight, Nord, HighContrastDark, and HighContrastLight must
+        // clear WCAG AA on both base (table rows) and mantle (cards) so
+        // `on_fill_text_color` preserves semantic colour coding.
+        for variant in [
+            Theme::Light,
+            Theme::WarmLight,
+            Theme::Nord,
+            Theme::HighContrastDark,
+            Theme::HighContrastLight,
+        ] {
+            let p = palette_for(variant);
+            for (bg_name, bg) in [("base", p.base), ("mantle", p.mantle)] {
+                for (fg_name, fg) in [
+                    ("text", p.text),
+                    ("subtext", p.subtext),
+                    ("muted", p.muted),
+                    ("dim", p.dim),
+                    ("blue", p.blue),
+                    ("green", p.green),
+                    ("yellow", p.yellow),
+                    ("red", p.red),
+                    ("mauve", p.mauve),
+                    ("teal", p.teal),
+                    ("peach", p.peach),
+                ] {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= WCAG_AA_NORMAL,
+                        "{variant:?} {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}) is {ratio:.2}:1 (< {WCAG_AA_NORMAL})"
+                    );
+                    assert_eq!(
+                        on_fill_text_color(fg, bg),
+                        fg,
+                        "{variant:?} {fg_name} on {bg_name} unexpectedly fell back"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_presets_clear_wcag_aaa_on_base_and_mantle() {
+        for variant in [Theme::HighContrastDark, Theme::HighContrastLight] {
+            let p = palette_for(variant);
+            for (bg_name, bg) in [("base", p.base), ("mantle", p.mantle)] {
+                for (fg_name, fg) in [
+                    ("text", p.text),
+                    ("subtext", p.subtext),
+                    ("muted", p.muted),
+                    ("dim", p.dim),
+                    ("blue", p.blue),
+                    ("green", p.green),
+                    ("yellow", p.yellow),
+                    ("red", p.red),
+                    ("mauve", p.mauve),
+                    ("teal", p.teal),
+                    ("peach", p.peach),
+                ] {
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= WCAG_AAA_NORMAL,
+                        "{variant:?} {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}) is {ratio:.2}:1 (< {WCAG_AAA_NORMAL})"
+                    );
+                }
             }
         }
     }
@@ -424,16 +576,17 @@ mod tests {
     }
 
     #[test]
-    fn filled_button_text_color_clears_wcag_aa_on_both_surface_fills() {
+    fn filled_button_text_color_clears_wcag_aa_on_all_surface_fills() {
         // The accent is genuinely unsafe before correction in the light theme,
         // so this proves the guard does work rather than passing fg through.
         assert!(contrast_ratio(LIGHT.blue, LIGHT.surface) < WCAG_AA_NORMAL);
-        for (name, p) in [("DARK", DARK), ("LIGHT", LIGHT)] {
+        for variant in Theme::ALL {
+            let p = palette_for(variant);
             let fg = filled_button_text_color(p.blue, p.surface);
             let ratio = contrast_ratio(fg, p.surface);
             assert!(
                 ratio >= WCAG_AA_NORMAL,
-                "{name} filled button: {fg:06x} on {surface:06x} gives {ratio:.2}:1",
+                "{variant:?} filled button: {fg:06x} on {surface:06x} gives {ratio:.2}:1",
                 surface = p.surface
             );
         }
@@ -443,12 +596,13 @@ mod tests {
     fn every_palette_colour_is_corrected_to_wcag_aa_on_every_surface() {
         // Exhaustive computed check (no hard-coded ratios): every text token
         // the shells can draw with, on every background token they draw on,
-        // in both variants, must clear AA once `on_fill_text_color` guards it.
+        // in every variant, must clear AA once `on_fill_text_color` guards it.
         // The shells apply exactly this guard at their text sites, so this
         // enumeration is the contract those sites rely on.
         let mut min_ratio = f64::INFINITY;
         let mut min_pair = String::new();
-        for (variant, p) in [("DARK", &DARK), ("LIGHT", &LIGHT)] {
+        for variant in Theme::ALL {
+            let p = palette_for(variant);
             let foregrounds: [(&str, u32); 12] = [
                 ("base", p.base),
                 ("text", p.text),
@@ -475,11 +629,11 @@ mod tests {
                     let ratio = contrast_ratio(corrected, bg);
                     if ratio < min_ratio {
                         min_ratio = ratio;
-                        min_pair = format!("{variant} {fg_name} on {bg_name}");
+                        min_pair = format!("{variant:?} {fg_name} on {bg_name}");
                     }
                     assert!(
                         ratio >= WCAG_AA_NORMAL,
-                        "{variant} {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}): \
+                        "{variant:?} {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}): \
                          guarded {corrected:06x} gives {ratio:.2}:1"
                     );
                 }
