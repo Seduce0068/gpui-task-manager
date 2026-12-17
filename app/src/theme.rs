@@ -1,9 +1,10 @@
 //! Palette and layout tokens for the native shell.
 //!
-//! The colours are a Catppuccin-inspired palette.  Two variants are provided:
-//! **Dark** (Catppuccin Mocha) and **Light** (Catppuccin Latte).  The active
-//! variant is controlled at runtime via [`set_theme`] / [`theme`] and is
-//! reflected in every `C_*` constant through [`palette`].
+//! Two variants are provided: **Dark** (Catppuccin Mocha) and **Light**
+//! (high-contrast light surface hierarchy with white cards on a cool-grey
+//! canvas and WCAG AA-compliant accent tokens).  The active variant is
+//! controlled at runtime via [`set_theme`] / [`theme`] and is reflected in
+//! every colour lookup through [`palette`].
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -48,23 +49,26 @@ pub const DARK: Palette = Palette {
     peach: 0xfab387,
 };
 
-/// Catppuccin Latte (light).
+/// High-contrast light palette: white cards (`mantle`) on a cool-grey canvas
+/// (`base`), with accent and muted tokens tuned to clear WCAG AA (4.5:1) on
+/// both `base` and `mantle` so semantic colours are preserved instead of
+/// falling back to black.
 pub const LIGHT: Palette = Palette {
-    base: 0xeff1f5,
-    mantle: 0xe6e9ef,
-    surface: 0xccd0da,
-    surface_hi: 0xbcc0cc,
-    text: 0x4c4f69,
-    subtext: 0x5c5f77,
-    muted: 0x6c6f85,
-    dim: 0x8c8fa1,
-    blue: 0x1e66f5,
-    green: 0x40a02b,
-    yellow: 0xdf8e1d,
-    red: 0xd20f39,
-    mauve: 0x8839ef,
-    teal: 0x179299,
-    peach: 0xfe640b,
+    base: 0xf3f5f9,
+    mantle: 0xffffff,
+    surface: 0xdbe0ea,
+    surface_hi: 0xc5ccd9,
+    text: 0x1e2433,
+    subtext: 0x3b4254,
+    muted: 0x555e70,
+    dim: 0x626c80,
+    blue: 0x1d5fd6,
+    green: 0x187334,
+    yellow: 0x8f5400,
+    red: 0xc41c3b,
+    mauve: 0x7230d6,
+    teal: 0x0b6e72,
+    peach: 0xb54405,
 };
 
 static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
@@ -151,7 +155,7 @@ pub fn on_fill_text_color(fg: u32, bg: u32) -> u32 {
 /// Readable foreground for a filled settings-command button (`active` state).
 ///
 /// The fill is `surface` and the accent is `blue`. In the light variant
-/// blue-on-surface is only ~3.18:1, so the same [`on_fill_text_color`] guard
+/// blue-on-surface is below WCAG AA, so the same [`on_fill_text_color`] guard
 /// used by [`crate::ui::pill`] promotes the text to a readable colour. This is
 /// the native counterpart of the browser shell helper of the same name, so
 /// both shells correct the fill in exactly the same way.
@@ -166,6 +170,13 @@ pub fn filled_button_text_color(fg: u32, bg: u32) -> u32 {
 /// Height of one process table row, shared by the virtual list and the header.
 pub const ROW_HEIGHT: f32 = 30.0;
 
+/// Resident memory threshold above which a process row is tinted as elevated (512 MiB).
+pub const MEMORY_ELEVATED_BYTES: u64 = 512 * 1024 * 1024;
+/// Resident memory threshold above which a process row is tinted as high (2 GiB).
+pub const MEMORY_HIGH_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// CPU threshold above which a process cell receives a subtle heat tint.
+pub const CPU_ELEVATED_PERCENT: f32 = 25.0;
+
 /// Colour for a 0..=100 utilisation value: green → yellow → red.
 pub fn usage_color(percent: f32) -> u32 {
     let p = palette();
@@ -176,6 +187,46 @@ pub fn usage_color(percent: f32) -> u32 {
     } else {
         p.green
     }
+}
+
+/// Colour for a process resident-memory value: subtext → yellow → red.
+pub fn memory_usage_color(bytes: u64) -> u32 {
+    let p = palette();
+    if bytes >= MEMORY_HIGH_BYTES {
+        p.red
+    } else if bytes >= MEMORY_ELEVATED_BYTES {
+        p.yellow
+    } else {
+        p.subtext
+    }
+}
+
+/// Subtle heat-tint background for high-CPU process cells on unselected rows.
+pub fn cpu_cell_bg(percent: f32, selected: bool) -> Option<u32> {
+    if selected || !percent.is_finite() || percent < CPU_ELEVATED_PERCENT {
+        return None;
+    }
+    let high = percent >= 85.0;
+    Some(match (theme(), high) {
+        (Theme::Light, true) => 0xfde8ec,
+        (Theme::Light, false) => 0xfef4dc,
+        (Theme::Dark, true) => 0x351c28,
+        (Theme::Dark, false) => 0x322a1b,
+    })
+}
+
+/// Subtle heat-tint background for high-memory process cells on unselected rows.
+pub fn memory_cell_bg(bytes: u64, selected: bool) -> Option<u32> {
+    if selected || bytes < MEMORY_ELEVATED_BYTES {
+        return None;
+    }
+    let high = bytes >= MEMORY_HIGH_BYTES;
+    Some(match (theme(), high) {
+        (Theme::Light, true) => 0xfde8ec,
+        (Theme::Light, false) => 0xfef4dc,
+        (Theme::Dark, true) => 0x351c28,
+        (Theme::Dark, false) => 0x322a1b,
+    })
 }
 
 /// UTC clock label for a Unix timestamp (no timezone dependency).
@@ -210,6 +261,29 @@ mod tests {
     }
 
     #[test]
+    fn memory_usage_colours_follow_thresholds() {
+        let p = palette();
+        assert_eq!(memory_usage_color(0), p.subtext);
+        assert_eq!(memory_usage_color(MEMORY_ELEVATED_BYTES - 1), p.subtext);
+        assert_eq!(memory_usage_color(MEMORY_ELEVATED_BYTES), p.yellow);
+        assert_eq!(memory_usage_color(MEMORY_HIGH_BYTES), p.red);
+    }
+
+    #[test]
+    fn heat_tints_only_apply_to_elevated_unselected_cells() {
+        assert_eq!(cpu_cell_bg(10.0, false), None);
+        assert_eq!(cpu_cell_bg(90.0, true), None);
+        assert_eq!(cpu_cell_bg(f32::NAN, false), None);
+        assert!(cpu_cell_bg(30.0, false).is_some());
+        assert!(cpu_cell_bg(90.0, false).is_some());
+
+        assert_eq!(memory_cell_bg(128 * 1024 * 1024, false), None);
+        assert_eq!(memory_cell_bg(MEMORY_HIGH_BYTES, true), None);
+        assert!(memory_cell_bg(MEMORY_ELEVATED_BYTES, false).is_some());
+        assert!(memory_cell_bg(MEMORY_HIGH_BYTES, false).is_some());
+    }
+
+    #[test]
     fn light_theme_differs_from_dark() {
         assert_ne!(DARK.base, LIGHT.base);
         assert_ne!(DARK.text, LIGHT.text);
@@ -221,6 +295,39 @@ mod tests {
         assert_eq!(palette().base, LIGHT.base);
         set_theme(tm_viewmodel::Theme::Dark);
         assert_eq!(palette().base, DARK.base);
+    }
+
+    #[test]
+    fn light_semantic_colours_preserve_hue_on_base_and_mantle() {
+        // Light theme accent and muted tokens must clear WCAG AA on both base
+        // (table rows) and mantle (cards) so `on_fill_text_color` preserves
+        // semantic colour coding instead of collapsing everything to black.
+        for (bg_name, bg) in [("base", LIGHT.base), ("mantle", LIGHT.mantle)] {
+            for (fg_name, fg) in [
+                ("text", LIGHT.text),
+                ("subtext", LIGHT.subtext),
+                ("muted", LIGHT.muted),
+                ("dim", LIGHT.dim),
+                ("blue", LIGHT.blue),
+                ("green", LIGHT.green),
+                ("yellow", LIGHT.yellow),
+                ("red", LIGHT.red),
+                ("mauve", LIGHT.mauve),
+                ("teal", LIGHT.teal),
+                ("peach", LIGHT.peach),
+            ] {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= WCAG_AA_NORMAL,
+                    "LIGHT {fg_name} ({fg:06x}) on {bg_name} ({bg:06x}) is {ratio:.2}:1 (< {WCAG_AA_NORMAL})"
+                );
+                assert_eq!(
+                    on_fill_text_color(fg, bg),
+                    fg,
+                    "LIGHT {fg_name} on {bg_name} unexpectedly fell back"
+                );
+            }
+        }
     }
 
     #[test]
