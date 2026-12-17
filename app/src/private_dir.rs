@@ -22,7 +22,9 @@ pub(crate) fn ensure_private_dir_chain(dir: &Path) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt as _;
 
         fn chmod_private_dir(path: &Path) -> io::Result<()> {
-            if !path.is_dir() {
+            let meta = std::fs::symlink_metadata(path)?;
+            let file_type = meta.file_type();
+            if file_type.is_symlink() || !file_type.is_dir() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "private directory path is not a directory",
@@ -33,7 +35,11 @@ pub(crate) fn ensure_private_dir_chain(dir: &Path) -> io::Result<()> {
 
         let mut missing = Vec::new();
         let mut cursor = dir;
-        while !cursor.exists() {
+        while match std::fs::symlink_metadata(cursor) {
+            Ok(_) => false,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err),
+        } {
             match cursor.parent() {
                 Some(parent) => {
                     missing.push(cursor.to_path_buf());
@@ -242,6 +248,35 @@ mod tests {
             "existing file mode must stay unchanged"
         );
         assert_eq!(std::fs::read(&file).expect("read"), b"keep");
+
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    #[test]
+    fn symlink_to_directory_and_dangling_symlink_are_rejected_without_chmodding_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = fresh_root("tm-private-dir-symlink");
+        let target = root.join("target-0755");
+        std::fs::create_dir_all(&target).expect("create target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod target 0755");
+
+        let link = root.join("leaf-link");
+        symlink(&target, &link).expect("create dir symlink");
+        let err = ensure_private_dir_chain(&link).expect_err("symlink to dir must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            mode_of(&target),
+            0o755,
+            "symlink target directory permissions must stay unchanged"
+        );
+
+        let dangling = root.join("dangling-link");
+        symlink(root.join("missing-target"), &dangling).expect("create dangling symlink");
+        let err =
+            ensure_private_dir_chain(&dangling).expect_err("dangling symlink must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 
         std::fs::remove_dir_all(&root).expect("cleanup");
     }
