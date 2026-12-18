@@ -118,6 +118,9 @@ pub struct SettingsDocument {
 /// checks the stored string length. This function therefore only strips a BOM
 /// and parses; it never allocates for an over-limit document.
 pub fn parse_document(text: &str) -> Option<SettingsDocument> {
+    if text.len() as u64 > MAX_SETTINGS_BYTES {
+        return None;
+    }
     let mut value: Value = serde_json::from_str(strip_bom(text)).ok()?;
     let raw = value.as_object()?.clone();
     let stored_version = interpretable_version(raw.get("version"));
@@ -498,5 +501,13 @@ mod tests {
         // A wrong type in a known field is corruption; an unknown key is not.
         assert!(parse_document(r#"{"interval_ms":"oops"}"#).is_none());
         assert!(parse_document(r#"{"future":1}"#).is_some());
+    }
+
+    #[test]
+    fn parse_document_rejects_oversized_input() {
+        let padding = " ".repeat(MAX_SETTINGS_BYTES as usize);
+        let oversized = format!(r#"{{"version":{CURRENT},"pad":"{padding}"}}"#);
+        assert!(oversized.len() as u64 > MAX_SETTINGS_BYTES);
+        assert!(parse_document(&oversized).is_none());
     }
 }

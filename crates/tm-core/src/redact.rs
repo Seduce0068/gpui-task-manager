@@ -29,10 +29,12 @@ pub struct RedactionIdentifiers<'a> {
 /// [`redact_tailnet_tokens`] cover those fragments as well.
 fn redact_tailnet_domains(value: &str) -> String {
     const SUFFIX: &str = ".ts.net";
+    let lower = value.to_ascii_lowercase();
     let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(position) = rest.find(SUFFIX) {
-        let before = &rest[..position];
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find(SUFFIX) {
+        let position = cursor + rel;
+        let before = &value[cursor..position];
         // `rfind` returns a byte index; advancing by 1 byte can land inside a
         // multibyte character (e.g. a Japanese label before ".ts.net") and
         // panic on the slice below. Advance by the character's UTF-8 length.
@@ -44,9 +46,9 @@ fn redact_tailnet_domains(value: &str) -> String {
             .unwrap_or(0);
         out.push_str(&before[..start]);
         out.push_str("host");
-        rest = &rest[position + SUFFIX.len()..];
+        cursor = position + SUFFIX.len();
     }
-    out.push_str(rest);
+    out.push_str(&value[cursor..]);
     out
 }
 
@@ -74,24 +76,27 @@ fn redact_host_subdomains(value: &str) -> String {
 
 /// Replaces bare `tail` + hex identifiers (tailnet IDs) with `tailnet`.
 fn redact_tailnet_tokens(value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
     let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(position) = rest.find("tail") {
-        out.push_str(&rest[..position]);
-        let candidate = &rest[position + "tail".len()..];
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find("tail") {
+        let position = cursor + rel;
+        out.push_str(&value[cursor..position]);
+        let after = position + "tail".len();
+        let candidate = &value[after..];
         let hex_len = candidate
             .chars()
             .take_while(|ch| ch.is_ascii_hexdigit())
             .count();
         if hex_len >= 6 {
             out.push_str("tailnet");
-            rest = &candidate[hex_len..];
+            cursor = after + hex_len;
         } else {
-            out.push_str("tail");
-            rest = candidate;
+            out.push_str(&value[position..after]);
+            cursor = after;
         }
     }
-    out.push_str(rest);
+    out.push_str(&value[cursor..]);
     out
 }
 
@@ -704,5 +709,26 @@ mod tests {
             Some("host-user-nvme0n1p1")
         );
         assert_eq!(snapshot.disks[1].device_name, None);
+    }
+
+    #[test]
+    fn redacts_uppercase_and_mixed_case_tailnet_domains_and_tokens() {
+        let ids = RedactionIdentifiers {
+            home: "",
+            user: "",
+            hostname: "",
+        };
+        assert_eq!(
+            redact_text("https://MYBOX.TAIL1234AB.TS.NET/status", &ids),
+            "https://host/status"
+        );
+        assert_eq!(
+            redact_text("接続先:mybox.tail1234.Ts.Net/api", &ids),
+            "接続先:host/api"
+        );
+        assert_eq!(
+            redact_text("peer=TAILdeadbeef node=Tail12", &ids),
+            "peer=tailnet node=Tail12"
+        );
     }
 }
