@@ -1140,7 +1140,10 @@ fn collect_table_totals_ignores_tree_collapse_when_unfiltered() {
 
     let mut dashboard = Dashboard::new(PlatformInfo::demo());
     dashboard.ingest(snap);
-    let mut icon_cache = crate::app_icons::AppIconCache::default();
+    let mut icon_cache = crate::app_icons::AppIconCache::new(
+        crate::app_icons::DesktopIconIndex::default(),
+        crate::app_icons::MAX_ICON_CACHE_ENTRIES,
+    );
 
     // Tree view collapsed without filter: visible_count < total, yet must stay unfiltered
     // and sum ALL snapshot processes.
