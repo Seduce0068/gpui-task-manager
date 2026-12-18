@@ -317,7 +317,6 @@ impl TaskManagerApp {
 
         let system_card = card("システム", palette().green, system_body)
             .h(px(OVERVIEW_CARD_HEIGHT))
-            .overflow_hidden()
             .flex_1()
             .min_w_0();
 
@@ -550,7 +549,6 @@ impl TaskManagerApp {
             );
         let system_card = card("システム", palette().green, system_body)
             .h(px(OVERVIEW_CARD_HEIGHT))
-            .overflow_hidden()
             .flex_1()
             .min_w_0();
 
