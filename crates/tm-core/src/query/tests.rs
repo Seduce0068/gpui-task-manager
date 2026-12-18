@@ -996,3 +996,64 @@ fn filtered_text_sort_handles_large_list_with_small_matching_subset() {
         vec![2000, 2002, 2001]
     );
 }
+
+#[test]
+fn flatten_process_tree_handles_deep_chain_without_stack_overflow() {
+    // 25,000 nested processes would overflow the default thread stack with a
+    // recursive tree walk; the iterative DFS must flatten them cleanly.
+    const DEPTH: u32 = 25_000;
+    let processes: Vec<ProcessSnapshot> = (1..=DEPTH)
+        .map(|pid| {
+            let mut proc = process(pid, "worker", 0.0, 0);
+            proc.parent_pid = if pid == 1 { None } else { Some(pid - 1) };
+            proc
+        })
+        .collect();
+    let indices: Vec<usize> = (0..processes.len()).collect();
+    let rows = flatten_process_tree(&processes, &indices, &std::collections::HashSet::new());
+    assert_eq!(rows.len(), DEPTH as usize);
+    assert_eq!(
+        rows[0],
+        ProcessTreeRow {
+            index: 0,
+            depth: 0,
+            has_children: true,
+        }
+    );
+    assert_eq!(
+        rows[DEPTH as usize - 1],
+        ProcessTreeRow {
+            index: DEPTH as usize - 1,
+            depth: DEPTH as usize - 1,
+            has_children: false,
+        }
+    );
+}
+
+#[test]
+fn compiled_filter_matches_unicode_tokens_and_user_consistently() {
+    let mut p1 = process(101, "Cafe\u{0301}-Runner", 20.0, 100);
+    p1.user = Some("ΟΔΥΣΣΕΥΣ".to_string());
+    let mut p2 = process(102, "caf\u{00e9}-helper", 20.0, 100);
+    p2.user = Some("οδυσσευς".to_string());
+    let mut p3 = process(103, "caf\u{00e9}-other", 20.0, 100);
+    p3.user = Some("root".to_string());
+    let processes = [p1, p2, p3];
+
+    let filter = Filter {
+        text: "CAF\u{00c9} 10".to_string(),
+        user: Some("οδυσσευσ".to_string()),
+        ..Filter::default()
+    };
+    let expected: Vec<usize> = processes
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| filter.matches(p))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(expected, vec![0, 1]);
+    assert_eq!(
+        filter_and_sort(&processes, &filter, SortSpec::new(SortKey::Pid)),
+        expected
+    );
+}

@@ -170,6 +170,7 @@ pub(super) fn cmp_ignore_case(left: &str, right: &str) -> Ordering {
     left.cmp(right)
 }
 
+#[cfg(test)]
 pub(super) fn eq_ignore_case(left: &str, right: &str) -> bool {
     cmp_ignore_case(left, right) == Ordering::Equal
 }
