@@ -147,7 +147,7 @@ jobs:
         run: cargo test -p tm-core -p tm-viewmodel -p tm-platform
 
   # ライセンス・脆弱性・重複バージョンのゲート。ポリシーは deny.toml（ルート）に置く。
-  # advisory ignore は 3 か月で expire し、期限切れは check を失敗させる（再レビュー必須）。
+  # advisory ignore の期限管理は手動3か月レビュー（deny.toml 参照。固定版 cargo-deny は expiry 非対応のため自動では失敗しない）。
   deny:
     name: cargo-deny (licenses / advisories / duplicates)
     runs-on: ubuntu-24.04
