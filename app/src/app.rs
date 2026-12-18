@@ -22,6 +22,7 @@ use tm_viewmodel::{
     DEFAULT_REFRESH_INTERVAL,
 };
 
+use crate::app_icons::{AppIconCache, AppIconCategory};
 use crate::settings::Settings;
 use crate::theme::*;
 use crate::ui::{action_button, card, kv, metric_bar, pill, section_title, sparkline};
@@ -191,6 +192,7 @@ struct SettingsSnapshot {
     interval: Duration,
     details_visible: bool,
     tree_view: bool,
+    show_app_icons: bool,
 }
 
 impl SettingsSnapshot {
@@ -201,15 +203,17 @@ impl SettingsSnapshot {
             interval: Duration::from_millis(defaults.interval_ms),
             details_visible: defaults.details_visible,
             tree_view: defaults.tree_view,
+            show_app_icons: true,
         }
     }
 
-    fn capture(dashboard: &Dashboard, theme: tm_viewmodel::Theme) -> Self {
+    fn capture(dashboard: &Dashboard, theme: tm_viewmodel::Theme, show_app_icons: bool) -> Self {
         Self {
             theme,
             interval: dashboard.interval(),
             details_visible: dashboard.details_visible(),
             tree_view: dashboard.tree_view(),
+            show_app_icons,
         }
     }
 
@@ -250,6 +254,8 @@ pub struct TaskManagerApp {
     settings_error: Option<&'static str>,
     tabs: TabBarState,
     context_menu: Option<ContextMenuState>,
+    app_icon_cache: AppIconCache,
+    show_app_icons: bool,
     focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -355,6 +361,8 @@ impl TaskManagerApp {
             settings_error: None,
             tabs: TabBarState::new(settings.sort, settings.tree_view, settings.details_visible),
             context_menu: None,
+            app_icon_cache: AppIconCache::from_system_env(),
+            show_app_icons: true,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -594,6 +602,7 @@ impl TaskManagerApp {
             self.settings_snapshot = Some(SettingsSnapshot::capture(
                 &self.dashboard,
                 crate::theme::theme(),
+                self.show_app_icons,
             ));
             cx.notify();
         }
@@ -620,6 +629,7 @@ impl TaskManagerApp {
         if let Some(snapshot) = self.settings_snapshot.take() {
             self.settings_error = None;
             let restored_theme = snapshot.apply_to_dashboard(&mut self.dashboard);
+            self.show_app_icons = snapshot.show_app_icons;
             crate::theme::set_theme(restored_theme);
             if !self.dashboard.details_visible() && self.focus_region == FocusRegion::Details {
                 self.focus_region = FocusRegion::Table;
@@ -634,6 +644,7 @@ impl TaskManagerApp {
             self.settings_error = None;
             let defaults = SettingsSnapshot::defaults();
             let theme = defaults.apply_to_dashboard(&mut self.dashboard);
+            self.show_app_icons = defaults.show_app_icons;
             crate::theme::set_theme(theme);
             cx.notify();
         }
@@ -2157,6 +2168,9 @@ impl TaskManagerApp {
 
         let tree_view = self.dashboard.tree_view();
         let collapsed = self.dashboard.is_collapsed(key);
+        let resolved_icon = self
+            .show_app_icons
+            .then(|| self.app_icon_cache.lookup(&name, &command));
         let user = self.display(&user);
         let command = self.display(&command);
         let indent_px = if tree_view {
@@ -2240,14 +2254,35 @@ impl TaskManagerApp {
                         .gap_2()
                         .overflow_hidden()
                         .when(indent_px > 0.0, |this| this.pl(px(indent_px)))
-                        .child(
+                        .child(if let Some(icon) = resolved_icon {
+                            let accent = app_icon_color(icon.category);
+                            let glyph_fg = on_fill_text_color(accent, palette().surface);
+                            div()
+                                .id(("app-icon", index))
+                                .aria_label(icon.category.label())
+                                .w(px(18.0))
+                                .h(px(18.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_sm()
+                                .bg(rgb(palette().surface))
+                                .border_1()
+                                .border_color(rgb(status_color(status)))
+                                .text_xs()
+                                .text_color(rgb(glyph_fg))
+                                .child(icon.category.glyph())
+                                .into_any_element()
+                        } else {
                             div()
                                 .w(px(6.0))
                                 .h(px(6.0))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(rgb(status_color(status))),
-                        )
+                                .bg(rgb(status_color(status)))
+                                .into_any_element()
+                        })
                         .when(tree_view && has_children, |this| {
                             this.child(
                                 div()
@@ -3008,6 +3043,7 @@ impl TaskManagerApp {
         let active_interval = self.dashboard.interval();
         let details_visible = self.dashboard.details_visible();
         let tree_view = self.dashboard.tree_view();
+        let show_app_icons = self.show_app_icons;
 
         let mut theme_rows: Vec<Div> = Vec::new();
         for pair in tm_viewmodel::Theme::ALL.chunks(2) {
@@ -3281,6 +3317,38 @@ impl TaskManagerApp {
                                                 let next = !this.dashboard.tree_view();
                                                 let _ =
                                                     this.dashboard.apply(Command::SetTreeView(next));
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(palette().base))
+                                        .border_1()
+                                        .border_color(rgb(palette().surface))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(palette().text))
+                                                .child("アプリアイコンを表示 (セッション内)"),
+                                        )
+                                        .child(action_button(
+                                            "settings-toggle-app-icons",
+                                            if show_app_icons { "ON" } else { "OFF" },
+                                            if show_app_icons {
+                                                palette().blue
+                                            } else {
+                                                palette().surface_hi
+                                            },
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                this.show_app_icons = !this.show_app_icons;
                                                 cx.notify();
                                             }),
                                         )),
@@ -3809,6 +3877,19 @@ fn overlay_text(message: impl Into<String>, color: u32) -> Div {
                 .text_color(rgb(on_fill_text_color(color, palette().base)))
                 .child(message.into()),
         )
+}
+
+fn app_icon_color(category: AppIconCategory) -> u32 {
+    match category {
+        AppIconCategory::Browser => palette().blue,
+        AppIconCategory::Terminal => palette().green,
+        AppIconCategory::Editor => palette().mauve,
+        AppIconCategory::Chat => palette().yellow,
+        AppIconCategory::Media => palette().red,
+        AppIconCategory::System => palette().subtext,
+        AppIconCategory::Service => palette().muted,
+        AppIconCategory::Generic => palette().text,
+    }
 }
 
 fn status_color(status: ProcessStatus) -> u32 {
@@ -5041,8 +5122,9 @@ mod tests {
         let _ = dashboard.apply(Command::SetDetailsVisible(false));
         let _ = dashboard.apply(Command::SetTreeView(true));
 
-        let snapshot = SettingsSnapshot::capture(&dashboard, tm_viewmodel::Theme::Nord);
+        let snapshot = SettingsSnapshot::capture(&dashboard, tm_viewmodel::Theme::Nord, false);
         assert_eq!(snapshot.theme, tm_viewmodel::Theme::Nord);
+        assert!(!snapshot.show_app_icons);
         assert_eq!(snapshot.interval, Duration::from_millis(2_000));
         assert!(!snapshot.details_visible);
         assert!(snapshot.tree_view);
@@ -5054,6 +5136,7 @@ mod tests {
         assert_eq!(dashboard.interval(), Duration::from_millis(1_000));
         assert!(dashboard.details_visible());
         assert!(!dashboard.tree_view());
+        assert!(defaults.show_app_icons);
 
         // Cancel restores the exact pre-modal snapshot.
         let restored_theme = snapshot.apply_to_dashboard(&mut dashboard);

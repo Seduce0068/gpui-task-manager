@@ -241,3 +241,34 @@ mod startup_tests {
         assert!(!STARTUP_ERROR_TEXT.contains("/home/"));
     }
 }
+
+#[cfg(test)]
+mod modern_web_guidance_tests {
+    const INDEX_HTML: &str = include_str!("../index.html");
+
+    #[test]
+    fn preserves_strict_csp_and_startup_hooks() {
+        assert!(INDEX_HTML.contains("Content-Security-Policy"));
+        assert!(INDEX_HTML.contains("default-src 'self'"));
+        assert!(INDEX_HTML.contains("object-src 'none'"));
+        assert!(INDEX_HTML.contains("base-uri 'none'"));
+        assert!(INDEX_HTML.contains("id=\"tm-web-loading\""));
+        assert!(INDEX_HTML.contains("id=\"tm-web-startup-error\""));
+        assert!(INDEX_HTML.contains("role=\"status\""));
+        assert!(INDEX_HTML.contains("aria-live=\"polite\""));
+        assert!(INDEX_HTML.contains("role=\"alert\""));
+    }
+
+    #[test]
+    fn adopts_modern_web_color_motion_contrast_and_layout_guards() {
+        assert!(INDEX_HTML.contains("name=\"color-scheme\" content=\"dark light\""));
+        assert!(INDEX_HTML.contains("color-scheme: dark light;"));
+        assert!(INDEX_HTML.contains("prefers-color-scheme: light"));
+        assert!(INDEX_HTML.contains("prefers-contrast: more"));
+        assert!(INDEX_HTML.contains("prefers-reduced-motion: reduce"));
+        assert!(INDEX_HTML.contains("overscroll-behavior: none;"));
+        assert!(INDEX_HTML.contains("contain: layout style size;"));
+        assert!(INDEX_HTML.contains("<main aria-label="));
+        assert!(INDEX_HTML.contains("100dvh"));
+    }
+}
