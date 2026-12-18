@@ -328,11 +328,15 @@ impl TaskManagerApp {
         } else {
             None
         };
-        h_flex()
+        div()
+            .flex()
+            .flex_row()
+            .items_stretch()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .w_full()
-            .items_start()
+            .overflow_hidden()
             .child(
                 v_flex()
                     .id("process-table-region")
@@ -453,8 +457,10 @@ impl Render for TaskManagerApp {
                 let main = self.main_area(layout, cx);
                 v_flex()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(tabs)
                     .child(overview)
                     .child(toolbar)
@@ -462,18 +468,24 @@ impl Render for TaskManagerApp {
             }
             NavSection::Performance => v_flex()
                 .flex_1()
+                .h_full()
                 .min_w_0()
                 .min_h_0()
+                .overflow_hidden()
                 .child(self.performance_view(&summary)),
             NavSection::Storage => v_flex()
                 .flex_1()
+                .h_full()
                 .min_w_0()
                 .min_h_0()
+                .overflow_hidden()
                 .child(self.storage_view(&summary)),
             NavSection::Network => v_flex()
                 .flex_1()
+                .h_full()
                 .min_w_0()
                 .min_h_0()
+                .overflow_hidden()
                 .child(self.network_view(&summary)),
         };
         let status = self.status_bar(&summary);
@@ -499,10 +511,14 @@ impl Render for TaskManagerApp {
             .text_color(rgb(palette().text))
             .child(top)
             .child(
-                h_flex()
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_stretch()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(sidebar)
                     .child(body),
             )

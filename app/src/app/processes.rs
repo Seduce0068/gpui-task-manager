@@ -1083,6 +1083,8 @@ impl TaskManagerApp {
             .w(px(layout.details_width))
             .flex_shrink_0()
             .h_full()
+            .min_h_0()
+            .overflow_hidden()
             .bg(rgb(palette().mantle))
             .border_1()
             .border_color(rgb(if self.focus_region == FocusRegion::Details {
