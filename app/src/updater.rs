@@ -1,14 +1,19 @@
 //! Zero-dependency GitHub Releases updater with SHA-256 verification and
 //! atomic self-replacement.
 //!
-//! Uses `curl` with strict HTTPS / TLS 1.2 flags and an explicit host/path
-//! allowlist so no extra HTTP crates are pulled into the dependency graph.
+//! Uses `curl` with strict HTTPS / TLS 1.2 flags (including redirect
+//! enforcement) and an explicit host/path allowlist so no extra HTTP crates
+//! are pulled into the dependency graph.
 
-use std::fs::{self, File};
+use std::cmp::Ordering;
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Whether self-update is supported on the current OS and CPU architecture.
+pub const PLATFORM_SUPPORTED: bool = cfg!(all(target_os = "linux", target_arch = "x86_64"));
 /// GitHub Releases API endpoint for this repository.
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/Seduce0068/gpui-task-manager/releases/latest";
@@ -68,11 +73,64 @@ pub fn is_allowed_download_url(url: &str) -> bool {
         && !url.contains('\\')
 }
 
-/// Parses a `vX.Y.Z` or `X.Y.Z` semantic version triple (ignoring pre-release
-/// or build metadata suffixes).
-pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
-    let trimmed = version.trim().trim_start_matches('v');
-    let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
+/// Parsed semantic version with optional pre-release identifiers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemVer {
+    /// Major version number.
+    pub major: u64,
+    /// Minor version number.
+    pub minor: u64,
+    /// Patch version number.
+    pub patch: u64,
+    /// Dot-separated pre-release identifiers (empty for stable releases).
+    pub prerelease: Vec<String>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(
+                || match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
+                    (true, true) => Ordering::Equal,
+                    (true, false) => Ordering::Greater,
+                    (false, true) => Ordering::Less,
+                    (false, false) => {
+                        for (a, b) in self.prerelease.iter().zip(other.prerelease.iter()) {
+                            let ord = match (a.parse::<u64>(), b.parse::<u64>()) {
+                                (Ok(na), Ok(nb)) => na.cmp(&nb),
+                                (Ok(_), Err(_)) => Ordering::Less,
+                                (Err(_), Ok(_)) => Ordering::Greater,
+                                (Err(_), Err(_)) => a.cmp(b),
+                            };
+                            if ord != Ordering::Equal {
+                                return ord;
+                            }
+                        }
+                        self.prerelease.len().cmp(&other.prerelease.len())
+                    }
+                },
+            )
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Parses a `vX.Y.Z` or `X.Y.Z` semantic version (with optional pre-release
+/// and build metadata). Rejects repeated `v` prefixes such as `vv1.2.3`.
+pub fn parse_semver(version: &str) -> Option<SemVer> {
+    let trimmed = version.trim();
+    let without_v = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let without_build = without_v.split('+').next().unwrap_or(without_v);
+    let (core, pre_raw) = match without_build.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        Some(_) => return None,
+        None => (without_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -80,7 +138,22 @@ pub fn parse_semver(version: &str) -> Option<(u64, u64, u64)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    let prerelease = match pre_raw {
+        Some(raw) => {
+            let ids: Vec<String> = raw.split('.').map(str::to_string).collect();
+            if ids.iter().any(String::is_empty) {
+                return None;
+            }
+            ids
+        }
+        None => Vec::new(),
+    };
+    Some(SemVer {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
 }
 
 /// Returns `true` when `latest` is strictly newer than `current`.
@@ -93,6 +166,8 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 
 /// Extracts the expected lowercase hex SHA-256 digest for `asset_name` from a
 /// standard `SHA256SUMS` file (`<hex>  <filename>` or `<hex> *<filename>`).
+///
+/// Malformed lines are skipped; only exact filename matches are accepted.
 pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<String> {
     for line in sums_text.lines() {
         let trimmed = line.trim();
@@ -100,10 +175,14 @@ pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<Strin
             continue;
         }
         let mut parts = trimmed.split_whitespace();
-        let digest = parts.next()?;
-        let file_token = parts.next()?.trim_start_matches('*');
-        let file_base = file_token.rsplit('/').next().unwrap_or(file_token);
-        if file_base == asset_name
+        let Some(digest) = parts.next() else {
+            continue;
+        };
+        let Some(raw_token) = parts.next() else {
+            continue;
+        };
+        let file_token = raw_token.strip_prefix('*').unwrap_or(raw_token);
+        if file_token == asset_name
             && digest.len() == 64
             && digest.bytes().all(|b| b.is_ascii_hexdigit())
         {
@@ -115,6 +194,9 @@ pub fn parse_sha256_for_asset(sums_text: &str, asset_name: &str) -> Option<Strin
 
 /// Checks the latest GitHub Release and returns the resulting [`UpdateStatus`].
 pub fn check_for_update(current_version: &str) -> UpdateStatus {
+    if !PLATFORM_SUPPORTED {
+        return UpdateStatus::Error("自動更新は Linux x86_64 のみ対応しています".to_string());
+    }
     let body = match fetch_https_text(RELEASES_API_URL, MAX_META_BYTES) {
         Ok(text) => text,
         Err(err) => return UpdateStatus::Error(err),
@@ -126,7 +208,13 @@ pub fn check_for_update(current_version: &str) -> UpdateStatus {
     let Some(tag) = parsed.get("tag_name").and_then(|v| v.as_str()) else {
         return UpdateStatus::Error("tag_name が見つかりません".to_string());
     };
-    if !is_newer_version(current_version, tag) {
+    let Some(current_ver) = parse_semver(current_version) else {
+        return UpdateStatus::Error(format!("現在バージョン形式が不正です: {current_version}"));
+    };
+    let Some(latest_ver) = parse_semver(tag) else {
+        return UpdateStatus::Error(format!("最新タグ形式が不正です: {tag}"));
+    };
+    if latest_ver <= current_ver {
         return UpdateStatus::UpToDate {
             latest: tag.to_string(),
         };
@@ -174,6 +262,9 @@ pub fn check_for_update(current_version: &str) -> UpdateStatus {
 
 /// Downloads, verifies SHA-256, and atomically replaces the current executable.
 pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> UpdateStatus {
+    if !PLATFORM_SUPPORTED {
+        return UpdateStatus::Error("自動更新は Linux x86_64 のみ対応しています".to_string());
+    }
     if !is_allowed_download_url(asset_url) {
         return UpdateStatus::Error("許可されていないダウンロード URL です".to_string());
     }
@@ -188,7 +279,10 @@ pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> 
     let Some(install_dir) = exe_path.parent() else {
         return UpdateStatus::Error("設置先ディレクトリが不明です".to_string());
     };
-    let temp_path = temp_sibling_path(install_dir, ".gpui-task-manager.update");
+    let temp_path = match create_exclusive_temp_path(install_dir, ".gpui-task-manager.update") {
+        Ok(path) => path,
+        Err(err) => return UpdateStatus::Error(err),
+    };
 
     if let Err(err) = download_https_file(asset_url, &temp_path, MAX_BINARY_BYTES) {
         let _ = fs::remove_file(&temp_path);
@@ -216,6 +310,11 @@ pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> 
         }
     }
 
+    if let Err(err) = File::open(&temp_path).and_then(|f| f.sync_all()) {
+        let _ = fs::remove_file(&temp_path);
+        return UpdateStatus::Error(format!("同期失敗: {err}"));
+    }
+
     if let Err(err) = fs::rename(&temp_path, &exe_path) {
         let _ = fs::remove_file(&temp_path);
         return UpdateStatus::Error(format!("バイナリ置換失敗: {err}"));
@@ -226,9 +325,36 @@ pub fn install_update(version: &str, asset_url: &str, expected_sha256: &str) -> 
     }
 }
 
-fn temp_sibling_path(dir: &Path, prefix: &str) -> PathBuf {
+fn create_exclusive_temp_path(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
     let pid = std::process::id();
-    dir.join(format!("{prefix}.{pid}.tmp"))
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for attempt in 0..8u32 {
+        let candidate = dir.join(format!("{prefix}.{pid}.{nanos}.{attempt}.tmp"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("一時ファイル作成失敗: {err}")),
+        }
+    }
+    Err("一時ファイルの作成に失敗しました".to_string())
+}
+
+fn truncate_stderr(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.is_empty() {
+        String::new()
+    } else {
+        let clipped: String = line.chars().take(120).collect();
+        format!(": {clipped}")
+    }
 }
 
 fn fetch_https_text(url: &str, max_bytes: u64) -> Result<String, String> {
@@ -237,9 +363,13 @@ fn fetch_https_text(url: &str, max_bytes: u64) -> Result<String, String> {
             "-fsSL",
             "--proto",
             "=https",
+            "--proto-redir",
+            "=https",
             "--tlsv1.2",
             "--max-time",
             "15",
+            "--max-filesize",
+            &max_bytes.to_string(),
             "-H",
             "Accept: application/vnd.github+json",
             "-H",
@@ -249,7 +379,11 @@ fn fetch_https_text(url: &str, max_bytes: u64) -> Result<String, String> {
         .output()
         .map_err(|err| format!("curl 実行失敗: {err}"))?;
     if !output.status.success() {
-        return Err(format!("HTTPS 取得失敗 (status {})", output.status));
+        return Err(format!(
+            "HTTPS 取得失敗 (status {}){}",
+            output.status,
+            truncate_stderr(&output.stderr)
+        ));
     }
     if output.stdout.len() as u64 > max_bytes {
         return Err("レスポンスサイズが上限を超えています".to_string());
@@ -261,10 +395,12 @@ fn download_https_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), Str
     let dest_str = dest
         .to_str()
         .ok_or_else(|| "一時ファイルパスが不正です".to_string())?;
-    let status = Command::new("curl")
+    let output = Command::new("curl")
         .args([
             "-fsSL",
             "--proto",
+            "=https",
+            "--proto-redir",
             "=https",
             "--tlsv1.2",
             "--max-time",
@@ -275,13 +411,17 @@ fn download_https_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), Str
             dest_str,
             url,
         ])
-        .status()
+        .output()
         .map_err(|err| format!("ダウンロード起動失敗: {err}"))?;
-    if !status.success() {
-        return Err(format!("ダウンロード失敗 (status {status})"));
+    if !output.status.success() {
+        return Err(format!(
+            "ダウンロード失敗 (status {}){}",
+            output.status,
+            truncate_stderr(&output.stderr)
+        ));
     }
-    let meta = fs::metadata(dest).map_err(|err| format!("ダウンロード検証失敗: {err}"))?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes {
+    let meta = fs::symlink_metadata(dest).map_err(|err| format!("ダウンロード検証失敗: {err}"))?;
+    if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > max_bytes {
         return Err("ダウンロードファイルサイズが不正です".to_string());
     }
     Ok(())
@@ -292,6 +432,7 @@ fn compute_sha256(path: &Path) -> Result<String, String> {
         .to_str()
         .ok_or_else(|| "検証ファイルパスが不正です".to_string())?;
     let output = Command::new("sha256sum")
+        .arg("--")
         .arg(path_str)
         .output()
         .map_err(|err| format!("sha256sum 実行失敗: {err}"))?;
@@ -306,7 +447,6 @@ fn compute_sha256(path: &Path) -> Result<String, String> {
     if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("sha256sum 出力形式が不正です".to_string());
     }
-    // Sanity-read check to ensure file descriptor is readable before rename.
     let mut file = File::open(path).map_err(|err| format!("再読込失敗: {err}"))?;
     let mut head = [0u8; 4];
     let _ = file
@@ -320,11 +460,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn semver_comparison_handles_v_prefix_and_suffix() {
-        assert_eq!(parse_semver("v0.1.0"), Some((0, 1, 0)));
-        assert_eq!(parse_semver("1.2.3-rc.1"), Some((1, 2, 3)));
+    fn semver_comparison_handles_v_prefix_and_prerelease() {
+        assert!(parse_semver("vv1.2.3").is_none());
+        assert!(parse_semver("1.2.3-").is_none());
         assert!(is_newer_version("0.1.0", "v0.1.1"));
         assert!(is_newer_version("0.1.0", "v0.2.0"));
+        assert!(is_newer_version("0.2.0-rc.1", "v0.2.0"));
+        assert!(is_newer_version("0.2.0-rc.1", "v0.2.0-rc.2"));
+        assert!(is_newer_version("0.2.0-alpha.2", "v0.2.0-alpha.10"));
+        assert!(!is_newer_version("0.2.0", "v0.2.0-rc.1"));
         assert!(!is_newer_version("0.2.0", "v0.1.9"));
         assert!(!is_newer_version("0.1.0", "v0.1.0"));
         assert!(!is_newer_version("0.1.0", "invalid"));
@@ -347,10 +491,11 @@ mod tests {
     }
 
     #[test]
-    fn parse_sha256sums_matches_expected_asset_name() {
+    fn parse_sha256sums_skips_malformed_lines_and_requires_exact_name() {
         let digest = "a3fd18142c42054de38acffc4745035e8aaa6cfc2a48ffeac4d53310aafb0146";
+        let upper = digest.to_ascii_uppercase();
         let sums = format!(
-            "# generated checksums\n{digest}  gpui-task-manager-linux-x86_64\n0000000000000000000000000000000000000000000000000000000000000000  other\n"
+            "# generated checksums\nonly_one_token\n{upper}  subdir/gpui-task-manager-linux-x86_64\n{upper}  gpui-task-manager-linux-x86_64\n0000000000000000000000000000000000000000000000000000000000000000  other\n"
         );
         assert_eq!(
             parse_sha256_for_asset(&sums, LINUX_ASSET_NAME).as_deref(),
