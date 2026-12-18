@@ -5574,7 +5574,13 @@ fn display_for_dashboard(dashboard: &Dashboard, redact: bool, value: &str) -> St
 }
 
 fn total_disk_io_rates(disks: &[tm_core::DiskUsageSnapshot]) -> (u64, u64) {
+    let mut seen_devices = std::collections::HashSet::new();
     disks.iter().fold((0u64, 0u64), |(r, w), disk| {
+        if let Some(dev) = disk.device_name.as_deref() {
+            if !seen_devices.insert(dev) {
+                return (r, w);
+            }
+        }
         (
             r.saturating_add(disk.read_bytes_per_sec),
             w.saturating_add(disk.written_bytes_per_sec),

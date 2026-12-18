@@ -331,6 +331,10 @@ pub struct DiskUsageSnapshot {
     /// Observed write throughput in bytes per second over the last interval.
     #[cfg_attr(feature = "serde", serde(default))]
     pub written_bytes_per_sec: u64,
+    /// Canonical block device name (e.g. `nvme0n1p2` or `dm-0`) when known,
+    /// used to avoid double-counting I/O rates across multiple mount points.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub device_name: Option<String>,
 }
 
 impl DiskUsageSnapshot {

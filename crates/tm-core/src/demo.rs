@@ -494,6 +494,7 @@ pub fn demo_snapshot(tick: u64) -> SystemSnapshot {
                 used_bytes: 418 * 1_024 * 1_024 * 1_024,
                 read_bytes_per_sec: 14_500_000 + ((tick % 7) * 2_100_000),
                 written_bytes_per_sec: 5_200_000 + ((tick % 5) * 1_400_000),
+                device_name: Some("nvme0n1p2".to_string()),
             },
             DiskUsageSnapshot {
                 mount_point: "/home".to_string(),
@@ -502,6 +503,7 @@ pub fn demo_snapshot(tick: u64) -> SystemSnapshot {
                 used_bytes: 640 * 1_024 * 1_024 * 1_024,
                 read_bytes_per_sec: 3_200_000 + ((tick % 4) * 900_000),
                 written_bytes_per_sec: 1_100_000 + ((tick % 3) * 600_000),
+                device_name: Some("nvme0n1p3".to_string()),
             },
         ],
         components,
