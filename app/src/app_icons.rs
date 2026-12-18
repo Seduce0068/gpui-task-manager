@@ -742,14 +742,9 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
         "journald",
         "udevd",
     ];
-    if BACKGROUND_BINARIES
+    BACKGROUND_BINARIES
         .iter()
         .any(|needle| matches_exec_token(&name_l, needle) || matches_exec_token(&exec_l, needle))
-    {
-        return true;
-    }
-
-    false
 }
 
 fn matches_exec_token(candidate: &str, needle: &str) -> bool {
