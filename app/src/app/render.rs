@@ -322,6 +322,7 @@ impl TaskManagerApp {
 impl TaskManagerApp {
     pub(super) fn main_area(&mut self, layout: ResponsiveLayout, cx: &mut Context<Self>) -> Div {
         let header = self.table_header(cx);
+        let totals_bar = self.table_totals_bar();
         let list = self.process_list(cx);
         let details = if self.dashboard.details_visible() {
             Some(self.details_panel(layout, cx))
@@ -353,6 +354,7 @@ impl TaskManagerApp {
                         palette().base
                     }))
                     .child(header)
+                    .children(totals_bar)
                     .child(list),
             )
             .children(details)

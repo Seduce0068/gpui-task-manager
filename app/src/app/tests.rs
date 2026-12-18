@@ -1092,3 +1092,90 @@ fn total_disk_io_rates_deduplicates_shared_block_devices() {
     ];
     assert_eq!(total_disk_io_rates(&disks), (148, 33));
 }
+
+#[::core::prelude::v1::test]
+fn table_totals_label_distinguishes_filtered_and_full_totals() {
+    let full = super::processes::format_table_totals_label(false, 844, 844, 19.0, 45.0);
+    assert_eq!(full, "全プロセス合計 (844) · アプリ 19.0% / バック 45.0%");
+
+    let filtered = super::processes::format_table_totals_label(true, 12, 844, 19.0, 0.0);
+    assert_eq!(
+        filtered,
+        "絞り込み合計 (12/844) · アプリ 19.0% / バック 0.0%"
+    );
+}
+
+#[::core::prelude::v1::test]
+fn collect_table_totals_ignores_tree_collapse_when_unfiltered() {
+    use tm_core::{PlatformInfo, ProcessKey, ProcessSnapshot, ProcessStatus, SystemSnapshot};
+
+    let parent_key = ProcessKey::new(100, 1);
+    let child_key = ProcessKey::new(200, 2);
+    let snap = SystemSnapshot {
+        processes: vec![
+            ProcessSnapshot {
+                key: parent_key,
+                name: "parent-proc".into(),
+                command: "/usr/bin/parent-proc".into(),
+                status: ProcessStatus::Running,
+                cpu_percent: 10.0,
+                memory_bytes: 1_000,
+                threads: Some(2),
+                ..ProcessSnapshot::default()
+            },
+            ProcessSnapshot {
+                key: child_key,
+                name: "child-proc".into(),
+                command: "/usr/bin/child-proc".into(),
+                status: ProcessStatus::Sleeping,
+                cpu_percent: 25.0,
+                memory_bytes: 4_000,
+                threads: Some(3),
+                parent_pid: Some(100),
+                ..ProcessSnapshot::default()
+            },
+        ],
+        ..SystemSnapshot::default()
+    };
+
+    let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+    dashboard.ingest(snap);
+    let mut icon_cache = crate::app_icons::AppIconCache::new(
+        crate::app_icons::DesktopIconIndex::default(),
+        crate::app_icons::MAX_ICON_CACHE_ENTRIES,
+    );
+
+    // Tree view collapsed without filter: visible_count < total, yet must stay unfiltered
+    // and sum ALL snapshot processes.
+    dashboard.apply(Command::SetTreeView(true));
+    dashboard.apply(Command::ToggleTreeNode(parent_key));
+    assert_eq!(dashboard.visible_count(), 1);
+    let (is_filtered, visible, total, app, bg) =
+        super::processes::collect_table_totals(&dashboard, &mut icon_cache).expect("totals");
+    assert!(!is_filtered);
+    assert_eq!(visible, 1);
+    assert_eq!(total, 2);
+    assert!(((app.cpu_percent + bg.cpu_percent) - 35.0).abs() < 1e-4);
+    assert_eq!(app.memory_bytes + bg.memory_bytes, 5_000);
+    assert_eq!(app.threads + bg.threads, 5);
+
+    // Active filter matching 1 row: must mark filtered and sum only visible row.
+    dashboard.apply(Command::SetTreeView(false));
+    dashboard.apply(Command::SetFilterText("parent-proc".to_string()));
+    let (is_filtered, visible, total, app, bg) =
+        super::processes::collect_table_totals(&dashboard, &mut icon_cache).expect("totals");
+    assert!(is_filtered);
+    assert_eq!(visible, 1);
+    assert_eq!(total, 2);
+    assert!(((app.cpu_percent + bg.cpu_percent) - 10.0).abs() < 1e-4);
+    assert_eq!(app.memory_bytes + bg.memory_bytes, 1_000);
+    assert_eq!(app.threads + bg.threads, 2);
+
+    // Active filter matching ALL rows: must still report is_filtered == true.
+    dashboard.apply(Command::SetFilterText("proc".to_string()));
+    let (is_filtered, visible, total, _, _) =
+        super::processes::collect_table_totals(&dashboard, &mut icon_cache).expect("totals");
+    assert!(is_filtered);
+    assert_eq!(visible, 2);
+    assert_eq!(total, 2);
+}

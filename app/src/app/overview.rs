@@ -6,23 +6,23 @@ impl TaskManagerApp {
     pub(super) fn compute_group_totals(&mut self) -> (GroupTotals, GroupTotals) {
         let mut app_totals = GroupTotals::default();
         let mut bg_totals = GroupTotals::default();
-        let visible_count = self.dashboard.visible_count();
-        for visible_index in 0..visible_count {
-            let Some((name, command, cpu_percent, memory_bytes, threads)) =
-                self.dashboard.snapshot().and_then(|snap| {
-                    let row_index = *self.dashboard.visible_indices().get(visible_index)?;
-                    let proc = snap.processes.get(row_index)?;
-                    Some((
-                        proc.name.clone(),
-                        proc.command.clone(),
-                        proc.cpu_percent,
-                        proc.memory_bytes,
-                        proc.threads,
-                    ))
-                })
-            else {
-                continue;
-            };
+        let Some(snap) = self.dashboard.snapshot() else {
+            return (app_totals, bg_totals);
+        };
+        let rows: Vec<_> = snap
+            .processes
+            .iter()
+            .map(|proc| {
+                (
+                    proc.name.clone(),
+                    proc.command.clone(),
+                    proc.cpu_percent,
+                    proc.memory_bytes,
+                    proc.threads,
+                )
+            })
+            .collect();
+        for (name, command, cpu_percent, memory_bytes, threads) in rows {
             let is_app = self
                 .app_icon_cache
                 .lookup(&name, &command)
