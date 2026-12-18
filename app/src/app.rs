@@ -2204,7 +2204,7 @@ impl TaskManagerApp {
     fn process_group_header(&self, label: &'static str, count: usize) -> AnyElement {
         div()
             .w_full()
-            .h(px(28.0))
+            .h(px(ROW_HEIGHT))
             .px_3()
             .flex()
             .items_center()
