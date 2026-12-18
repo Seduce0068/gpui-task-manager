@@ -580,10 +580,12 @@ const NATIVE_EXPORT_WARMUP: std::time::Duration = std::time::Duration::from_mill
 fn run_export(request: &ExportRequest, demo: bool) -> i32 {
     // Same policy as the GUI startup: `--demo` is the only route to synthetic
     // data, and a native probe failure is an error rather than a silent switch.
-    let mut probe: Box<dyn tm_core::SystemProbe> =
+    let (mut probe, is_native): (Box<dyn tm_core::SystemProbe>, bool) =
         match tm_core::demo::choose_backend(demo, tm_platform::NativeProbe::new) {
-            Ok(tm_core::demo::BackendChoice::Demo) => Box::new(tm_core::demo::DemoProbe::new()),
-            Ok(tm_core::demo::BackendChoice::Native(probe)) => Box::new(probe),
+            Ok(tm_core::demo::BackendChoice::Demo) => {
+                (Box::new(tm_core::demo::DemoProbe::new()), false)
+            }
+            Ok(tm_core::demo::BackendChoice::Native(probe)) => (Box::new(probe), true),
             Err(error) => {
                 eprintln!(
                     "gpui-task-manager: {}",
@@ -592,7 +594,7 @@ fn run_export(request: &ExportRequest, demo: bool) -> i32 {
                 return EXIT_PROBE;
             }
         };
-    if !demo {
+    if is_native {
         if let Err(error) = probe.sample() {
             eprintln!("gpui-task-manager: スナップショット取得に失敗: {error}");
             return EXIT_PROBE;

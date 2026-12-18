@@ -598,4 +598,31 @@ mod tests {
         let output = sanitize_display(&input, MAX_COMMAND_CHARS);
         assert!(output.chars().count() <= MAX_COMMAND_CHARS + 1);
     }
+
+    #[test]
+    fn sanitize_snapshot_cleans_disk_device_name() {
+        let mut snapshot = SystemSnapshot {
+            disks: vec![
+                crate::model::DiskUsageSnapshot {
+                    mount_point: "/mnt/data".into(),
+                    device_name: Some("nvme\u{1b}[31m0\u{1b}[0m\u{202e}n1\np1".into()),
+                    ..crate::model::DiskUsageSnapshot::default()
+                },
+                crate::model::DiskUsageSnapshot {
+                    mount_point: "/".into(),
+                    device_name: None,
+                    ..crate::model::DiskUsageSnapshot::default()
+                },
+            ],
+            ..SystemSnapshot::default()
+        };
+
+        sanitize_snapshot(&mut snapshot);
+
+        assert_eq!(
+            snapshot.disks[0].device_name.as_deref(),
+            Some("nvme0 n1 p1")
+        );
+        assert_eq!(snapshot.disks[1].device_name, None);
+    }
 }
