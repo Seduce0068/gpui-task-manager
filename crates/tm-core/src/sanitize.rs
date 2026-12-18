@@ -61,13 +61,13 @@ pub fn sanitize_snapshot(snapshot: &mut SystemSnapshot) {
 /// Truncation happens on a character boundary and appends `…`, so CJK process
 /// names are never cut in the middle of a code point.
 pub fn sanitize_display(input: &str, max_chars: usize) -> String {
-    let stripped = strip_ansi(input);
-    let mut out = String::with_capacity(stripped.len().min(max_chars.saturating_mul(4)));
+    let mut out = String::with_capacity(input.len().min(max_chars.saturating_mul(4)));
+    let mut chars = input.chars().peekable();
     let mut previous_was_space = false;
     let mut kept = 0usize;
     let mut truncated = false;
 
-    for ch in stripped.chars() {
+    while let Some(ch) = next_non_ansi_char(&mut chars) {
         let ch = if ch.is_control()
             || is_bidi_control(ch)
             || is_invisible_format(ch)
@@ -200,13 +200,10 @@ fn is_format_char(ch: char) -> bool {
 /// text into a terminal-like widget (R1S-DATA-03). The entire string is therefore
 /// consumed up to its terminator — ST (`ESC \`) or BEL (the common OSC
 /// terminator) — and a string with no terminator is drained to the end of input.
-fn strip_ansi(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
+fn next_non_ansi_char(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<char> {
     while let Some(ch) = chars.next() {
         if ch != '\u{1b}' {
-            out.push(ch);
-            continue;
+            return Some(ch);
         }
         match chars.peek().copied() {
             // CSI: ESC [ ... final byte in 0x40..=0x7e
@@ -221,7 +218,7 @@ fn strip_ansi(input: &str) -> String {
             // ST-terminated control strings: drop the whole payload.
             Some(']' | 'P' | 'X' | '^' | '_') => {
                 chars.next(); // the introducer byte
-                consume_control_string(&mut chars);
+                consume_control_string(chars);
             }
             // Two-character escape sequences such as ESC c.
             Some(_) => {
@@ -230,7 +227,7 @@ fn strip_ansi(input: &str) -> String {
             None => {}
         }
     }
-    out
+    None
 }
 
 /// Drains the payload of an ST-terminated control string.
@@ -624,5 +621,14 @@ mod tests {
             Some("nvme0 n1 p1")
         );
         assert_eq!(snapshot.disks[1].device_name, None);
+    }
+
+    #[test]
+    fn streaming_sanitize_truncates_oversized_input_with_embedded_ansi() {
+        let mut input = String::from("\u{1b}[31malpha\u{1b}[0m ");
+        input.push_str(&"b".repeat(100_000));
+        let output = sanitize_display(&input, 10);
+        assert_eq!(output, "alpha bbbb…");
+        assert!(output.chars().count() <= 11);
     }
 }
