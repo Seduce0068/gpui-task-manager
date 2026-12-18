@@ -633,6 +633,8 @@ mod tests {
                 total_bytes: 100,
                 available_bytes: 40,
                 used_bytes: 60,
+                read_bytes_per_sec: 0,
+                written_bytes_per_sec: 0,
             }],
             components: vec![ComponentSnapshot {
                 label: "my-host CPU Package".into(),

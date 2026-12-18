@@ -315,6 +315,9 @@ pub struct NativeProbe {
     /// Accumulated CPU time (CPU-milliseconds) of every process at the previous
     /// sample, keyed by PID + start time.
     previous_cpu_ms: HashMap<ProcessKey, u64>,
+    /// Accumulated 512-byte sectors `(read, written)` per block device name at
+    /// the previous sample (populated from `/proc/diskstats` on Linux).
+    previous_disk_sectors: DiskSectorMap,
     /// When the previous sample was taken, used to turn CPU-time deltas into
     /// percentages.
     last_sample_at: Option<Instant>,
@@ -389,6 +392,7 @@ impl NativeProbe {
             kernel_version,
             os_label,
             previous_cpu_ms: HashMap::new(),
+            previous_disk_sectors: HashMap::new(),
             last_sample_at: None,
             last_slow_refresh_at: None,
             cached_power: None,
@@ -427,10 +431,11 @@ impl NativeProbe {
             .map(|millis| u64::try_from(millis).unwrap_or(u64::MAX))
             .unwrap_or(0);
         self.refresh(now);
-        let (snapshot, next_cpu_ms) = self.build_snapshot(elapsed_ms);
-        self.previous_cpu_ms = next_cpu_ms;
+        let built = self.build_snapshot(elapsed_ms);
+        self.previous_cpu_ms = built.next_cpu_ms;
+        self.previous_disk_sectors = built.next_disk_sectors;
         self.last_sample_at = Some(now);
-        Ok(snapshot)
+        Ok(built.snapshot)
     }
 
     /// Refreshes every data source held by the probe.
@@ -517,8 +522,9 @@ impl NativeProbe {
 
     /// Builds the domain snapshot and the CPU-time bookkeeping for the next
     /// sample.
-    fn build_snapshot(&self, elapsed_ms: u64) -> (SystemSnapshot, HashMap<ProcessKey, u64>) {
+    fn build_snapshot(&self, elapsed_ms: u64) -> BuiltSnapshot {
         let (processes, next_cpu_ms) = self.process_snapshots(elapsed_ms);
+        let (disks, next_disk_sectors) = self.disk_snapshots(elapsed_ms);
         let power = self
             .cached_power
             .clone()
@@ -540,14 +546,18 @@ impl NativeProbe {
             memory: self.memory_snapshot(),
             processes,
             network: self.network_snapshot(),
-            disks: self.disk_snapshots(),
+            disks,
             components: self.component_snapshots(),
             power,
             sampling,
             cgroups,
             self_pid: Some(std::process::id()),
         };
-        (snapshot, next_cpu_ms)
+        BuiltSnapshot {
+            snapshot,
+            next_cpu_ms,
+            next_disk_sectors,
+        }
     }
 
     fn component_snapshots(&self) -> Vec<ComponentSnapshot> {
@@ -716,7 +726,10 @@ impl NativeProbe {
         NetworkSnapshot { interfaces }
     }
 
-    fn disk_snapshots(&self) -> Vec<DiskUsageSnapshot> {
+    fn disk_snapshots(&self, elapsed_ms: u64) -> (Vec<DiskUsageSnapshot>, DiskSectorMap) {
+        let current_sectors = platform_disk_sectors();
+        let rates =
+            compute_disk_io_rates(&self.previous_disk_sectors, &current_sectors, elapsed_ms);
         let mut disks = self
             .disks
             .as_ref()
@@ -727,6 +740,11 @@ impl NativeProbe {
                     .map(|disk| {
                         let total = disk.total_space();
                         let (available, used) = disk_usage_values(total, disk.available_space());
+                        let dev_key = disk_device_key(&disk.name().to_string_lossy());
+                        let (read_bytes_per_sec, written_bytes_per_sec) = dev_key
+                            .as_deref()
+                            .and_then(|key| rates.get(key).copied())
+                            .unwrap_or((0, 0));
                         DiskUsageSnapshot {
                             mount_point: sanitize_display(
                                 &disk.mount_point().to_string_lossy(),
@@ -735,13 +753,15 @@ impl NativeProbe {
                             total_bytes: total,
                             available_bytes: available,
                             used_bytes: used,
+                            read_bytes_per_sec,
+                            written_bytes_per_sec,
                         }
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
         sort_disks_for_display(&mut disks);
-        disks
+        (disks, current_sectors)
     }
 
     /// Reads the machine's battery and power state (R1-I10).
@@ -969,6 +989,101 @@ fn proc_cgroup_path(raw: &str) -> &str {
 /// `checked_sub` makes an anomalous `available > total` reading explicit:
 /// the filesystem is then reported as entirely free (`total`, `0`) rather
 /// than silently saturating inside the subtraction.
+type DiskSectorMap = HashMap<String, (u64, u64)>;
+
+struct BuiltSnapshot {
+    snapshot: SystemSnapshot,
+    next_cpu_ms: HashMap<ProcessKey, u64>,
+    next_disk_sectors: DiskSectorMap,
+}
+
+const DISKSTATS_SECTOR_BYTES: u128 = 512;
+
+/// Parses `/proc/diskstats` into a map of `device_name -> (sectors_read, sectors_written)`.
+fn parse_proc_diskstats(content: &str) -> HashMap<String, (u64, u64)> {
+    let mut map = HashMap::new();
+    for line in content.lines() {
+        let mut fields = line.split_whitespace();
+        let _major = fields.next();
+        let _minor = fields.next();
+        let Some(dev_name) = fields.next() else {
+            continue;
+        };
+        // Fields after device name (0-indexed from reads_completed):
+        // 0: reads completed, 1: reads merged, 2: sectors read, 3: ms reading,
+        // 4: writes completed, 5: writes merged, 6: sectors written.
+        let _reads_completed = fields.next();
+        let _reads_merged = fields.next();
+        let Some(sectors_read) = fields.next().and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        let _ms_reading = fields.next();
+        let _writes_completed = fields.next();
+        let _writes_merged = fields.next();
+        let Some(sectors_written) = fields.next().and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        map.insert(dev_name.to_string(), (sectors_read, sectors_written));
+    }
+    map
+}
+
+/// Computes per-device `(read_bytes_per_sec, written_bytes_per_sec)` from two
+/// sector snapshots separated by `elapsed_ms`.
+fn compute_disk_io_rates(
+    previous: &HashMap<String, (u64, u64)>,
+    current: &HashMap<String, (u64, u64)>,
+    elapsed_ms: u64,
+) -> HashMap<String, (u64, u64)> {
+    let mut rates = HashMap::new();
+    if elapsed_ms == 0 {
+        return rates;
+    }
+    let elapsed = u128::from(elapsed_ms);
+    for (dev, &(curr_read, curr_write)) in current {
+        let Some(&(prev_read, prev_write)) = previous.get(dev) else {
+            continue;
+        };
+        let read_bytes = u128::from(curr_read.saturating_sub(prev_read)) * DISKSTATS_SECTOR_BYTES;
+        let write_bytes =
+            u128::from(curr_write.saturating_sub(prev_write)) * DISKSTATS_SECTOR_BYTES;
+        let read_rate = (read_bytes * 1_000 / elapsed).min(u128::from(u64::MAX)) as u64;
+        let write_rate = (write_bytes * 1_000 / elapsed).min(u128::from(u64::MAX)) as u64;
+        rates.insert(dev.clone(), (read_rate, write_rate));
+    }
+    rates
+}
+
+/// Extracts the block device name matching `/proc/diskstats` from a disk's
+/// device path (e.g. `/dev/nvme0n1p2` -> `nvme0n1p2`, resolving symlinks such
+/// as `/dev/mapper/...` -> `dm-0` when present on disk).
+fn disk_device_key(raw_device: &str) -> Option<String> {
+    let trimmed = raw_device.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = std::path::Path::new(trimmed);
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolved
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_disk_sectors() -> HashMap<String, (u64, u64)> {
+    match std::fs::read_to_string("/proc/diskstats") {
+        Ok(content) => parse_proc_diskstats(&content),
+        Err(_) => HashMap::new(),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_disk_sectors() -> HashMap<String, (u64, u64)> {
+    HashMap::new()
+}
+
 fn disk_usage_values(total_space: u64, available_space: u64) -> (u64, u64) {
     match total_space.checked_sub(available_space) {
         Some(used) => (available_space, used),
@@ -2076,6 +2191,8 @@ mod tests {
             total_bytes,
             available_bytes: total_bytes / 2,
             used_bytes: total_bytes - total_bytes / 2,
+            read_bytes_per_sec: 0,
+            written_bytes_per_sec: 0,
         };
         // Mirrors the development host: /boot/efi is tiny and would otherwise
         // sort first (before /mnt/timeshift) and hide the large data volume.
@@ -2096,6 +2213,8 @@ mod tests {
             total_bytes: 1_024,
             available_bytes: 512,
             used_bytes: 512,
+            read_bytes_per_sec: 0,
+            written_bytes_per_sec: 0,
         };
         let mut disks = vec![disk("/z"), disk("/a"), disk("/m")];
         sort_disks_for_display(&mut disks);
@@ -2106,6 +2225,31 @@ mod tests {
     /// R2X-D5 regression: with no `Disk::used_space()` in the pinned sysinfo,
     /// the equivalent value must be derived from `total` and `available`
     /// without wrapping, even at the u64 boundaries.
+    #[test]
+    fn proc_diskstats_parses_sectors_and_computes_io_rates() {
+        let sample_a = " 259       0 nvme0n1 100 0 2000 50 40 0 1000 20 0 60 70
+ 259       2 nvme0n1p2 90 0 1500 40 30 0 500 10 0 50 50
+";
+        let sample_b = " 259       0 nvme0n1 120 0 6000 55 50 0 3000 25 0 70 80
+ 259       2 nvme0n1p2 110 0 5500 45 40 0 2500 15 0 60 60
+";
+        let prev = parse_proc_diskstats(sample_a);
+        let curr = parse_proc_diskstats(sample_b);
+        assert_eq!(prev.get("nvme0n1p2"), Some(&(1500, 500)));
+        assert_eq!(curr.get("nvme0n1p2"), Some(&(5500, 2500)));
+
+        // Delta over 2000 ms: 4000 sectors read (2,048,000 B) -> 1,024,000 B/s
+        // 2000 sectors written (1,024,000 B) -> 512,000 B/s.
+        let rates = compute_disk_io_rates(&prev, &curr, 2_000);
+        assert_eq!(rates.get("nvme0n1p2"), Some(&(1_024_000, 512_000)));
+        assert!(compute_disk_io_rates(&prev, &curr, 0).is_empty());
+        assert_eq!(
+            disk_device_key("/dev/nvme0n1p2"),
+            Some("nvme0n1p2".to_string())
+        );
+        assert_eq!(disk_device_key(""), None);
+    }
+
     #[test]
     fn disk_usage_values_match_the_used_space_equivalent() {
         let total = 1_099_511_627_776u64; // 1 TiB

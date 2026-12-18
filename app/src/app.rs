@@ -6,6 +6,7 @@
 //! behind an `Arc<Mutex<...>>` and is only touched from the GPUI background
 //! executor, so the UI thread never blocks on `/proc` reads.
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -25,7 +26,10 @@ use tm_viewmodel::{
 use crate::app_icons::{AppIconCache, AppIconCategory};
 use crate::settings::Settings;
 use crate::theme::*;
-use crate::ui::{action_button, card, kv, metric_bar, pill, section_title, sparkline};
+use crate::ui::{
+    action_button, card, kv, metric_bar, pie_chart_with_legend, pill, section_title, sparkline,
+    PieSlice,
+};
 use crate::updater::{self, UpdateStatus};
 
 const COL_CPU: f32 = 76.0;
@@ -47,6 +51,9 @@ const OVERVIEW_CARD_HEIGHT: f32 = 260.0;
 const NARROW_LAYOUT_WIDTH: f32 = 960.0;
 const FILTER_BOX_WIDTH: f32 = 300.0;
 const NARROW_FILTER_BOX_WIDTH: f32 = 200.0;
+const SIDEBAR_WIDTH_EXPANDED: f32 = 176.0;
+const SIDEBAR_WIDTH_COLLAPSED: f32 = 52.0;
+const DISK_IO_HISTORY_CAP: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ResponsiveLayout {
@@ -159,6 +166,8 @@ struct Summary {
     swap_percent: f32,
     rx_rate: u64,
     tx_rate: u64,
+    disk_read_rate: u64,
+    disk_write_rate: u64,
     process_count: usize,
     visible_count: usize,
     hostname: String,
@@ -176,6 +185,65 @@ struct Summary {
 struct DiskRow {
     mount: String,
     percent: f32,
+    used_bytes: u64,
+    total_bytes: u64,
+    available_bytes: u64,
+    read_rate: u64,
+    write_rate: u64,
+}
+
+/// Primary navigation sections displayed in the collapsible left sidebar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NavSection {
+    Processes,
+    Performance,
+    Storage,
+    Network,
+}
+
+impl NavSection {
+    const ALL: [Self; 4] = [
+        Self::Processes,
+        Self::Performance,
+        Self::Storage,
+        Self::Network,
+    ];
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Processes => "nav-processes",
+            Self::Performance => "nav-performance",
+            Self::Storage => "nav-storage",
+            Self::Network => "nav-network",
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Processes => "プロセス",
+            Self::Performance => "パフォーマンス",
+            Self::Storage => "ストレージ",
+            Self::Network => "ネットワーク",
+        }
+    }
+
+    const fn badge(self) -> &'static str {
+        match self {
+            Self::Processes => "P",
+            Self::Performance => "G",
+            Self::Storage => "S",
+            Self::Network => "N",
+        }
+    }
+
+    fn accent(self) -> u32 {
+        match self {
+            Self::Processes => palette().blue,
+            Self::Performance => palette().mauve,
+            Self::Storage => palette().green,
+            Self::Network => palette().teal,
+        }
+    }
 }
 
 struct SummaryCache {
@@ -183,11 +251,61 @@ struct SummaryCache {
     summary: Arc<Summary>,
 }
 
-/// Row rendered inside the virtualised process table.
+/// Overview visualisation style selectable from the top bar and settings modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChartStyle {
+    /// Traditional time-series sparklines and per-core bar meters.
+    Bar,
+    /// Donut pie charts showing current resource breakdowns.
+    Pie,
+}
+
+impl ChartStyle {
+    const fn toggle(self) -> Self {
+        match self {
+            Self::Bar => Self::Pie,
+            Self::Pie => Self::Bar,
+        }
+    }
+
+    const fn button_label(self) -> &'static str {
+        match self {
+            Self::Bar => "棒グラフ",
+            Self::Pie => "円グラフ",
+        }
+    }
+}
+
+/// Aggregated resource totals for a process group (Applications or Background).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct GroupTotals {
+    count: usize,
+    cpu_percent: f32,
+    memory_bytes: u64,
+    threads: u32,
+}
+
+impl GroupTotals {
+    fn add_process(&mut self, cpu_percent: f32, memory_bytes: u64, threads: Option<u32>) {
+        self.count += 1;
+        if cpu_percent.is_finite() && cpu_percent > 0.0 {
+            self.cpu_percent += cpu_percent;
+        }
+        self.memory_bytes = self.memory_bytes.saturating_add(memory_bytes);
+        self.threads = self.threads.saturating_add(threads.unwrap_or(0));
+    }
+}
+
+/// Row rendered inside the virtualised process table.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum DisplayRow {
-    GroupHeader { label: &'static str, count: usize },
-    Process { visible_index: usize },
+    GroupHeader {
+        label: &'static str,
+        totals: GroupTotals,
+    },
+    Process {
+        visible_index: usize,
+    },
 }
 
 /// Snapshot of presentation settings captured when the Settings modal opens.
@@ -202,6 +320,7 @@ struct SettingsSnapshot {
     tree_view: bool,
     show_app_icons: bool,
     group_by_type: bool,
+    chart_style: ChartStyle,
 }
 
 impl SettingsSnapshot {
@@ -214,6 +333,7 @@ impl SettingsSnapshot {
             tree_view: defaults.tree_view,
             show_app_icons: true,
             group_by_type: true,
+            chart_style: ChartStyle::Bar,
         }
     }
 
@@ -222,6 +342,7 @@ impl SettingsSnapshot {
         theme: tm_viewmodel::Theme,
         show_app_icons: bool,
         group_by_type: bool,
+        chart_style: ChartStyle,
     ) -> Self {
         Self {
             theme,
@@ -230,6 +351,7 @@ impl SettingsSnapshot {
             tree_view: dashboard.tree_view(),
             show_app_icons,
             group_by_type,
+            chart_style,
         }
     }
 
@@ -273,6 +395,11 @@ pub struct TaskManagerApp {
     app_icon_cache: AppIconCache,
     show_app_icons: bool,
     group_by_type: bool,
+    chart_style: ChartStyle,
+    nav_section: NavSection,
+    sidebar_collapsed: bool,
+    disk_read_history: VecDeque<f32>,
+    disk_write_history: VecDeque<f32>,
     update_status: UpdateStatus,
     focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
@@ -382,6 +509,11 @@ impl TaskManagerApp {
             app_icon_cache: AppIconCache::from_system_env(),
             show_app_icons: true,
             group_by_type: true,
+            chart_style: ChartStyle::Bar,
+            nav_section: NavSection::Processes,
+            sidebar_collapsed: false,
+            disk_read_history: VecDeque::with_capacity(DISK_IO_HISTORY_CAP),
+            disk_write_history: VecDeque::with_capacity(DISK_IO_HISTORY_CAP),
             update_status: UpdateStatus::Idle,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
@@ -509,6 +641,17 @@ impl TaskManagerApp {
                     this.sampling_in_flight = false;
                     match result {
                         Ok(snapshot) => {
+                            let (read_rate, write_rate) = total_disk_io_rates(&snapshot.disks);
+                            push_bounded(
+                                &mut this.disk_read_history,
+                                read_rate as f32,
+                                DISK_IO_HISTORY_CAP,
+                            );
+                            push_bounded(
+                                &mut this.disk_write_history,
+                                write_rate as f32,
+                                DISK_IO_HISTORY_CAP,
+                            );
                             let before = this.dashboard.selected_key();
                             this.dashboard.ingest(snapshot);
                             // If ingest had to move the selection (e.g. the
@@ -626,6 +769,7 @@ impl TaskManagerApp {
                 crate::theme::theme(),
                 self.show_app_icons,
                 self.group_by_type,
+                self.chart_style,
             ));
             cx.notify();
         }
@@ -654,6 +798,7 @@ impl TaskManagerApp {
             let restored_theme = snapshot.apply_to_dashboard(&mut self.dashboard);
             self.show_app_icons = snapshot.show_app_icons;
             self.group_by_type = snapshot.group_by_type;
+            self.chart_style = snapshot.chart_style;
             crate::theme::set_theme(restored_theme);
             if !self.dashboard.details_visible() && self.focus_region == FocusRegion::Details {
                 self.focus_region = FocusRegion::Table;
@@ -670,6 +815,7 @@ impl TaskManagerApp {
             let theme = defaults.apply_to_dashboard(&mut self.dashboard);
             self.show_app_icons = defaults.show_app_icons;
             self.group_by_type = defaults.group_by_type;
+            self.chart_style = defaults.chart_style;
             crate::theme::set_theme(theme);
             cx.notify();
         }
@@ -1304,6 +1450,21 @@ impl TaskManagerApp {
                         }),
                     ))
                     .child(action_button(
+                        "toggle-chart-style",
+                        self.chart_style.button_label(),
+                        if self.chart_style == ChartStyle::Pie {
+                            palette().blue
+                        } else {
+                            palette().surface_hi
+                        },
+                        true,
+                        cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.chart_style = this.chart_style.toggle();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(action_button(
                         "toggle-details",
                         "詳細",
                         palette().surface_hi,
@@ -1527,7 +1688,43 @@ impl TaskManagerApp {
         )
     }
 
-    fn overview(&self, summary: &Summary, layout: ResponsiveLayout) -> Div {
+    fn compute_group_totals(&mut self) -> (GroupTotals, GroupTotals) {
+        let mut app_totals = GroupTotals::default();
+        let mut bg_totals = GroupTotals::default();
+        let visible_count = self.dashboard.visible_count();
+        for visible_index in 0..visible_count {
+            let Some((name, command, cpu_percent, memory_bytes, threads)) =
+                self.dashboard.snapshot().and_then(|snap| {
+                    let row_index = *self.dashboard.visible_indices().get(visible_index)?;
+                    let proc = snap.processes.get(row_index)?;
+                    Some((
+                        proc.name.clone(),
+                        proc.command.clone(),
+                        proc.cpu_percent,
+                        proc.memory_bytes,
+                        proc.threads,
+                    ))
+                })
+            else {
+                continue;
+            };
+            let is_app = self
+                .app_icon_cache
+                .lookup(&name, &command)
+                .is_foreground_app();
+            if is_app {
+                app_totals.add_process(cpu_percent, memory_bytes, threads);
+            } else {
+                bg_totals.add_process(cpu_percent, memory_bytes, threads);
+            }
+        }
+        (app_totals, bg_totals)
+    }
+
+    fn overview(&mut self, summary: &Summary, layout: ResponsiveLayout) -> Div {
+        if self.chart_style == ChartStyle::Pie {
+            return self.overview_pie(summary, layout);
+        }
         let max_rate = summary
             .rx_history
             .iter()
@@ -1766,6 +1963,7 @@ impl TaskManagerApp {
         let disk_rows: Vec<Div> = summary
             .disks
             .iter()
+            .take(2)
             .map(|disk| {
                 v_flex()
                     .gap_1()
@@ -1788,6 +1986,14 @@ impl TaskManagerApp {
             .child(kv("ホスト", summary.hostname.clone()))
             .child(kv("稼働時間", format::format_duration(summary.uptime_secs)))
             .child(kv("プロセス", format::format_count(summary.process_count)))
+            .child(kv(
+                "ストレージ I/O",
+                format!(
+                    "読 {} · 書 {}",
+                    format::format_rate(summary.disk_read_rate),
+                    format::format_rate(summary.disk_write_rate)
+                ),
+            ))
             .children(disk_rows);
         let components = self
             .dashboard
@@ -1820,6 +2026,238 @@ impl TaskManagerApp {
             }
         }
 
+        let system_card = card("システム", palette().green, system_body)
+            .h(px(OVERVIEW_CARD_HEIGHT))
+            .flex_1()
+            .min_w_0();
+
+        if layout.overview_columns <= 2 {
+            v_flex()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(cpu_card)
+                        .child(memory_card),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(network_card)
+                        .child(system_card),
+                )
+        } else {
+            h_flex().gap_3().px_4().py_3().items_start().children(vec![
+                cpu_card,
+                memory_card,
+                network_card,
+                system_card,
+            ])
+        }
+    }
+
+    fn overview_pie(&mut self, summary: &Summary, layout: ResponsiveLayout) -> Div {
+        let (app_totals, bg_totals) = self.compute_group_totals();
+        let max_rate = summary
+            .rx_history
+            .iter()
+            .chain(summary.tx_history.iter())
+            .copied()
+            .fold(1_024.0f32, f32::max);
+        let frequency = summary
+            .frequency_mhz
+            .map(|mhz| format!(" / {:.2} GHz", mhz as f32 / 1_000.0))
+            .unwrap_or_default();
+
+        let idle_cpu = (100.0 - summary.cpu_total).max(0.0);
+        let cpu_slices = vec![
+            PieSlice {
+                label: "アプリ".into(),
+                value_text: format::format_cpu_percent(app_totals.cpu_percent).into(),
+                value: app_totals.cpu_percent,
+                color: palette().blue,
+            },
+            PieSlice {
+                label: "バック".into(),
+                value_text: format::format_cpu_percent(bg_totals.cpu_percent).into(),
+                value: bg_totals.cpu_percent,
+                color: palette().mauve,
+            },
+            PieSlice {
+                label: "アイドル".into(),
+                value_text: format::format_percent(idle_cpu).into(),
+                value: idle_cpu,
+                color: palette().surface_hi,
+            },
+        ];
+        let cpu_card = card(
+            "CPU",
+            palette().blue,
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &cpu_slices,
+                    76.0,
+                    format::format_percent(summary.cpu_total),
+                    usage_color(summary.cpu_total),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(format!(
+                            "{} コア{} · Load {}",
+                            summary.cores.len(),
+                            frequency,
+                            format::format_load_average(summary.load)
+                        )),
+                ),
+        )
+        .h(px(OVERVIEW_CARD_HEIGHT))
+        .flex_1()
+        .min_w_0();
+
+        let free_mem = summary.mem_total.saturating_sub(summary.mem_used);
+        let mem_slices = vec![
+            PieSlice {
+                label: "アプリ".into(),
+                value_text: format::format_bytes(app_totals.memory_bytes).into(),
+                value: app_totals.memory_bytes as f32,
+                color: palette().mauve,
+            },
+            PieSlice {
+                label: "バック".into(),
+                value_text: format::format_bytes(bg_totals.memory_bytes).into(),
+                value: bg_totals.memory_bytes as f32,
+                color: palette().blue,
+            },
+            PieSlice {
+                label: "空き".into(),
+                value_text: format::format_bytes(free_mem).into(),
+                value: free_mem as f32,
+                color: palette().surface_hi,
+            },
+        ];
+        let memory_card = card(
+            "メモリ",
+            palette().mauve,
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &mem_slices,
+                    76.0,
+                    format::format_percent(summary.mem_percent),
+                    usage_color(summary.mem_percent),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(format!(
+                            "スワップ {} ({})",
+                            format::format_used_of_total(summary.swap_used, summary.swap_total),
+                            format::format_percent(summary.swap_percent)
+                        )),
+                ),
+        )
+        .h(px(OVERVIEW_CARD_HEIGHT))
+        .flex_1()
+        .min_w_0();
+
+        let total_net = summary.rx_rate.saturating_add(summary.tx_rate);
+        let net_slices = vec![
+            PieSlice {
+                label: "受信".into(),
+                value_text: format::format_rate(summary.rx_rate).into(),
+                value: summary.rx_rate as f32,
+                color: palette().teal,
+            },
+            PieSlice {
+                label: "送信".into(),
+                value_text: format::format_rate(summary.tx_rate).into(),
+                value: summary.tx_rate as f32,
+                color: palette().peach,
+            },
+        ];
+        let network_card = card(
+            "ネットワーク",
+            palette().teal,
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &net_slices,
+                    76.0,
+                    format::format_rate(total_net),
+                    palette().teal,
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(format!(
+                            "スケール上限 {}",
+                            format::format_rate(max_rate as u64)
+                        )),
+                ),
+        )
+        .h(px(OVERVIEW_CARD_HEIGHT))
+        .flex_1()
+        .min_w_0();
+
+        let mut system_body = v_flex().gap_2();
+        if let Some(disk) = summary.disks.first() {
+            let free_pct = (100.0 - disk.percent).max(0.0);
+            let disk_slices = vec![
+                PieSlice {
+                    label: disk.mount.clone().into(),
+                    value_text: format!("{:.0}%", disk.percent).into(),
+                    value: disk.percent,
+                    color: usage_color(disk.percent),
+                },
+                PieSlice {
+                    label: "空き".into(),
+                    value_text: format!("{free_pct:.0}%").into(),
+                    value: free_pct,
+                    color: palette().surface_hi,
+                },
+            ];
+            system_body = system_body.child(pie_chart_with_legend(
+                &disk_slices,
+                72.0,
+                format!("{:.0}%", disk.percent),
+                usage_color(disk.percent),
+            ));
+        }
+        system_body = system_body
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                    .child(format!(
+                        "I/O 読 {} · 書 {}",
+                        format::format_rate(summary.disk_read_rate),
+                        format::format_rate(summary.disk_write_rate)
+                    )),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .truncate()
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                    .child(format!(
+                        "稼働 {} · {} プロセス",
+                        format::format_duration(summary.uptime_secs),
+                        format::format_count(summary.process_count)
+                    )),
+            );
         let system_card = card("システム", palette().green, system_body)
             .h(px(OVERVIEW_CARD_HEIGHT))
             .flex_1()
@@ -2158,32 +2596,44 @@ impl TaskManagerApp {
         }
         let mut apps = Vec::new();
         let mut background = Vec::new();
+        let mut app_totals = GroupTotals::default();
+        let mut bg_totals = GroupTotals::default();
         for visible_index in 0..visible_count {
-            let is_app = self
-                .dashboard
-                .snapshot()
-                .and_then(|snap| {
-                    let row_index = *self.dashboard.visible_indices().get(visible_index)?;
-                    let proc = snap.processes.get(row_index)?;
-                    Some((proc.name.clone(), proc.command.clone()))
-                })
-                .map(|(name, command)| {
+            let proc_info = self.dashboard.snapshot().and_then(|snap| {
+                let row_index = *self.dashboard.visible_indices().get(visible_index)?;
+                let proc = snap.processes.get(row_index)?;
+                Some((
+                    proc.name.clone(),
+                    proc.command.clone(),
+                    proc.cpu_percent,
+                    proc.memory_bytes,
+                    proc.threads,
+                ))
+            });
+            let (is_app, cpu_percent, memory_bytes, threads) = match proc_info {
+                Some((name, command, cpu, mem, threads)) => (
                     self.app_icon_cache
                         .lookup(&name, &command)
-                        .is_foreground_app()
-                })
-                .unwrap_or(false);
+                        .is_foreground_app(),
+                    cpu,
+                    mem,
+                    threads,
+                ),
+                None => (false, 0.0, 0, None),
+            };
             if is_app {
                 apps.push(visible_index);
+                app_totals.add_process(cpu_percent, memory_bytes, threads);
             } else {
                 background.push(visible_index);
+                bg_totals.add_process(cpu_percent, memory_bytes, threads);
             }
         }
         let mut rows = Vec::with_capacity(visible_count + 2);
         if !apps.is_empty() {
             rows.push(DisplayRow::GroupHeader {
                 label: "アプリケーション",
-                count: apps.len(),
+                totals: app_totals,
             });
             rows.extend(
                 apps.into_iter()
@@ -2193,7 +2643,7 @@ impl TaskManagerApp {
         if !background.is_empty() {
             rows.push(DisplayRow::GroupHeader {
                 label: "バックグラウンド プロセス",
-                count: background.len(),
+                totals: bg_totals,
             });
             rows.extend(
                 background
@@ -2219,23 +2669,68 @@ impl TaskManagerApp {
             .unwrap_or(target_visible_index)
     }
 
-    fn process_group_header(&self, label: &'static str, count: usize) -> AnyElement {
+    fn process_group_header(&self, label: &'static str, totals: GroupTotals) -> AnyElement {
+        let header_bg = palette().mantle;
+        let label_fg = on_fill_text_color(palette().blue, header_bg);
+        let value_fg = on_fill_text_color(palette().text, header_bg);
+        let muted_fg = on_fill_text_color(palette().muted, header_bg);
         div()
             .w_full()
             .h(px(ROW_HEIGHT))
             .px_3()
             .flex()
             .items_center()
-            .justify_between()
-            .bg(rgb(palette().mantle))
+            .gap_2()
+            .bg(rgb(header_bg))
             .border_b_1()
             .border_color(rgb(palette().surface))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(200.0))
+                    .truncate()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(palette().blue))
-                    .child(format!("{label} ({count})")),
+                    .text_color(rgb(label_fg))
+                    .child(format!("{label} ({})", totals.count)),
+            )
+            .child(
+                div()
+                    .w(px(COL_CPU))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(value_fg))
+                    .child(format::format_cpu_percent(totals.cpu_percent)),
+            )
+            .child(
+                div()
+                    .w(px(COL_MEMORY))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(value_fg))
+                    .child(format::format_bytes(totals.memory_bytes)),
+            )
+            .child(div().w(px(COL_PID)).px_1())
+            .child(div().w(px(COL_USER)))
+            .child(div().w(px(COL_STATUS)))
+            .child(
+                div()
+                    .w(px(COL_THREADS))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .text_color(rgb(muted_fg))
+                    .child(totals.threads.to_string()),
             )
             .into_any_element()
     }
@@ -2251,8 +2746,8 @@ impl TaskManagerApp {
                 move |this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
                     range
                         .filter_map(|index| match display_rows.get(index).copied()? {
-                            DisplayRow::GroupHeader { label, count } => {
-                                Some(this.process_group_header(label, count))
+                            DisplayRow::GroupHeader { label, totals } => {
+                                Some(this.process_group_header(label, totals))
                             }
                             DisplayRow::Process { visible_index } => {
                                 this.process_row(visible_index, cx)
@@ -3241,6 +3736,7 @@ impl TaskManagerApp {
         let tree_view = self.dashboard.tree_view();
         let show_app_icons = self.show_app_icons;
         let group_by_type = self.group_by_type;
+        let chart_style = self.chart_style;
         let update_status = self.update_status.clone();
 
         let mut theme_rows: Vec<Div> = Vec::new();
@@ -3579,6 +4075,38 @@ impl TaskManagerApp {
                                             cx.listener(|this, _event, window, cx| {
                                                 this.focus_handle.focus(window, cx);
                                                 this.group_by_type = !this.group_by_type;
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(palette().base))
+                                        .border_1()
+                                        .border_color(rgb(palette().surface))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(palette().text))
+                                                .child("概要グラフ表示形式 (セッション内)"),
+                                        )
+                                        .child(action_button(
+                                            "settings-toggle-chart-style",
+                                            chart_style.button_label(),
+                                            if chart_style == ChartStyle::Pie {
+                                                palette().blue
+                                            } else {
+                                                palette().surface_hi
+                                            },
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                this.chart_style = this.chart_style.toggle();
                                                 cx.notify();
                                             }),
                                         )),
@@ -4128,15 +4656,770 @@ impl EntityInputHandler for TaskManagerApp {
     }
 }
 
+impl TaskManagerApp {
+    fn sidebar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Stateful<Div> {
+        let collapsed = self.sidebar_collapsed;
+        let width = if collapsed {
+            SIDEBAR_WIDTH_COLLAPSED
+        } else {
+            SIDEBAR_WIDTH_EXPANDED
+        };
+        let mut nav = v_flex()
+            .id("sidebar-nav")
+            .role(Role::Region)
+            .aria_label("サイドメニュー")
+            .flex_shrink_0()
+            .w(px(width))
+            .h_full()
+            .px_2()
+            .py_2()
+            .gap_1()
+            .bg(rgb(palette().mantle))
+            .border_r_1()
+            .border_color(rgb(palette().surface))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_1()
+                    .pb_2()
+                    .when(!collapsed, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
+                                .child("メニュー"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("sidebar-toggle")
+                            .role(Role::Button)
+                            .aria_label(if collapsed {
+                                "サイドメニューを展開"
+                            } else {
+                                "サイドメニューを折りたたむ"
+                            })
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(rgb(palette().surface))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(on_fill_text_color(palette().text, palette().surface)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.focus_handle.focus(window, cx);
+                                this.sidebar_collapsed = !this.sidebar_collapsed;
+                                cx.notify();
+                            }))
+                            .child(if collapsed { "»" } else { "«" }),
+                    ),
+            );
+
+        for section in NavSection::ALL {
+            let active = self.nav_section == section;
+            let accent = section.accent();
+            let row_bg = if active {
+                palette().surface_hi
+            } else {
+                palette().mantle
+            };
+            let subtitle = match section {
+                NavSection::Processes => {
+                    format!("{} 件", format::format_count(summary.process_count))
+                }
+                NavSection::Performance => format!("CPU {:.0}%", summary.cpu_total),
+                NavSection::Storage => {
+                    format!("読 {}", format::format_rate(summary.disk_read_rate))
+                }
+                NavSection::Network => format!("↓ {}", format::format_rate(summary.rx_rate)),
+            };
+            let badge = div()
+                .flex_shrink_0()
+                .w(px(22.0))
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .bg(rgb(if active { accent } else { palette().surface }))
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(if active {
+                    on_fill_text_color(palette().base, accent)
+                } else {
+                    on_fill_text_color(accent, palette().surface)
+                }))
+                .child(section.badge());
+
+            let item = h_flex()
+                .id(section.id())
+                .role(Role::Button)
+                .aria_label(section.label())
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(px(7.0))
+                .rounded_md()
+                .bg(rgb(row_bg))
+                .border_1()
+                .border_color(rgb(if active { accent } else { palette().mantle }))
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(palette().surface)))
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.nav_section = section;
+                    cx.notify();
+                }))
+                .child(badge)
+                .when(!collapsed, |this| {
+                    this.child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgb(on_fill_text_color(
+                                        if active {
+                                            palette().text
+                                        } else {
+                                            palette().subtext
+                                        },
+                                        row_bg,
+                                    )))
+                                    .truncate()
+                                    .child(section.label()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(on_fill_text_color(palette().muted, row_bg)))
+                                    .truncate()
+                                    .child(subtitle),
+                            ),
+                    )
+                });
+            nav = nav.child(item);
+        }
+
+        nav
+    }
+
+    fn performance_view(&mut self, summary: &Summary) -> Stateful<Div> {
+        let disk_read_hist: Vec<f32> = self.disk_read_history.iter().copied().collect();
+        let disk_write_hist: Vec<f32> = self.disk_write_history.iter().copied().collect();
+        let disk_max_rate = disk_read_hist
+            .iter()
+            .chain(disk_write_hist.iter())
+            .copied()
+            .fold(1_024.0f32, f32::max);
+        let net_max_rate = summary
+            .rx_history
+            .iter()
+            .chain(summary.tx_history.iter())
+            .copied()
+            .fold(1_024.0f32, f32::max);
+        let frequency = summary
+            .frequency_mhz
+            .map(|mhz| format!(" / {:.2} GHz", mhz as f32 / 1_000.0))
+            .unwrap_or_default();
+
+        let (app_totals, bg_totals) = self.compute_group_totals();
+        let is_pie = self.chart_style == ChartStyle::Pie;
+
+        let cpu_body = if is_pie {
+            let idle = (100.0 - summary.cpu_total).max(0.0);
+            let slices = vec![
+                PieSlice {
+                    label: "アプリ".into(),
+                    value_text: format::format_cpu_percent(app_totals.cpu_percent).into(),
+                    value: app_totals.cpu_percent,
+                    color: palette().blue,
+                },
+                PieSlice {
+                    label: "バック".into(),
+                    value_text: format::format_cpu_percent(bg_totals.cpu_percent).into(),
+                    value: bg_totals.cpu_percent,
+                    color: palette().mauve,
+                },
+                PieSlice {
+                    label: "アイドル".into(),
+                    value_text: format::format_percent(idle).into(),
+                    value: idle,
+                    color: palette().surface_hi,
+                },
+            ];
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &slices,
+                    96.0,
+                    format::format_percent(summary.cpu_total),
+                    usage_color(summary.cpu_total),
+                ))
+                .child(kv(
+                    "コア / 周波数",
+                    format!("{} コア{}", summary.cores.len(), frequency),
+                ))
+                .child(kv(
+                    "Load Average",
+                    format::format_load_average(summary.load),
+                ))
+        } else {
+            let core_bars =
+                h_flex()
+                    .gap_1()
+                    .items_end()
+                    .h(px(32.0))
+                    .children(summary.cores.iter().map(|&pct| {
+                        let h = (pct.clamp(0.0, 100.0) / 100.0) * 32.0;
+                        div()
+                            .flex_1()
+                            .h(px(h.max(2.0)))
+                            .rounded_sm()
+                            .bg(rgb(usage_color(pct)))
+                    }));
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(on_fill_text_color(
+                            usage_color(summary.cpu_total),
+                            palette().mantle,
+                        )))
+                        .child(format::format_percent(summary.cpu_total)),
+                )
+                .child(sparkline(&summary.cpu_history, 100.0, palette().blue, 56.0))
+                .child(core_bars)
+                .child(kv(
+                    "コア / 周波数",
+                    format!("{} コア{}", summary.cores.len(), frequency),
+                ))
+                .child(kv(
+                    "Load Average",
+                    format::format_load_average(summary.load),
+                ))
+        };
+
+        let mem_body = if is_pie {
+            let free = summary.mem_total.saturating_sub(summary.mem_used);
+            let slices = vec![
+                PieSlice {
+                    label: "アプリ".into(),
+                    value_text: format::format_bytes(app_totals.memory_bytes).into(),
+                    value: app_totals.memory_bytes as f32,
+                    color: palette().mauve,
+                },
+                PieSlice {
+                    label: "バック".into(),
+                    value_text: format::format_bytes(bg_totals.memory_bytes).into(),
+                    value: bg_totals.memory_bytes as f32,
+                    color: palette().blue,
+                },
+                PieSlice {
+                    label: "空き".into(),
+                    value_text: format::format_bytes(free).into(),
+                    value: free as f32,
+                    color: palette().surface_hi,
+                },
+            ];
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &slices,
+                    96.0,
+                    format::format_percent(summary.mem_percent),
+                    usage_color(summary.mem_percent),
+                ))
+                .child(kv(
+                    "使用量",
+                    format::format_used_of_total(summary.mem_used, summary.mem_total),
+                ))
+                .child(kv(
+                    "スワップ",
+                    format!(
+                        "{} ({})",
+                        format::format_used_of_total(summary.swap_used, summary.swap_total),
+                        format::format_percent(summary.swap_percent)
+                    ),
+                ))
+        } else {
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(on_fill_text_color(
+                            usage_color(summary.mem_percent),
+                            palette().mantle,
+                        )))
+                        .child(format::format_percent(summary.mem_percent)),
+                )
+                .child(sparkline(
+                    &summary.mem_history,
+                    100.0,
+                    palette().mauve,
+                    56.0,
+                ))
+                .child(metric_bar(
+                    summary.mem_percent,
+                    usage_color(summary.mem_percent),
+                ))
+                .child(kv(
+                    "使用量",
+                    format::format_used_of_total(summary.mem_used, summary.mem_total),
+                ))
+                .child(kv(
+                    "スワップ",
+                    format!(
+                        "{} ({})",
+                        format::format_used_of_total(summary.swap_used, summary.swap_total),
+                        format::format_percent(summary.swap_percent)
+                    ),
+                ))
+        };
+
+        let storage_io_body = if is_pie {
+            let total_io = summary
+                .disk_read_rate
+                .saturating_add(summary.disk_write_rate);
+            let slices = vec![
+                PieSlice {
+                    label: "読込".into(),
+                    value_text: format::format_rate(summary.disk_read_rate).into(),
+                    value: summary.disk_read_rate as f32,
+                    color: palette().green,
+                },
+                PieSlice {
+                    label: "書込".into(),
+                    value_text: format::format_rate(summary.disk_write_rate).into(),
+                    value: summary.disk_write_rate as f32,
+                    color: palette().yellow,
+                },
+            ];
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &slices,
+                    96.0,
+                    format::format_rate(total_io),
+                    palette().green,
+                ))
+                .child(kv(
+                    "スケール上限",
+                    format::format_rate(disk_max_rate as u64),
+                ))
+        } else {
+            v_flex()
+                .gap_2()
+                .child(kv("読込速度", format::format_rate(summary.disk_read_rate)))
+                .child(sparkline(
+                    &disk_read_hist,
+                    disk_max_rate,
+                    palette().green,
+                    36.0,
+                ))
+                .child(kv("書込速度", format::format_rate(summary.disk_write_rate)))
+                .child(sparkline(
+                    &disk_write_hist,
+                    disk_max_rate,
+                    palette().yellow,
+                    36.0,
+                ))
+                .child(kv(
+                    "スケール上限",
+                    format::format_rate(disk_max_rate as u64),
+                ))
+        };
+
+        let network_io_body = if is_pie {
+            let total_net = summary.rx_rate.saturating_add(summary.tx_rate);
+            let slices = vec![
+                PieSlice {
+                    label: "受信".into(),
+                    value_text: format::format_rate(summary.rx_rate).into(),
+                    value: summary.rx_rate as f32,
+                    color: palette().teal,
+                },
+                PieSlice {
+                    label: "送信".into(),
+                    value_text: format::format_rate(summary.tx_rate).into(),
+                    value: summary.tx_rate as f32,
+                    color: palette().peach,
+                },
+            ];
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &slices,
+                    96.0,
+                    format::format_rate(total_net),
+                    palette().teal,
+                ))
+                .child(kv("スケール上限", format::format_rate(net_max_rate as u64)))
+        } else {
+            v_flex()
+                .gap_2()
+                .child(kv("受信速度", format::format_rate(summary.rx_rate)))
+                .child(sparkline(
+                    &summary.rx_history,
+                    net_max_rate,
+                    palette().teal,
+                    36.0,
+                ))
+                .child(kv("送信速度", format::format_rate(summary.tx_rate)))
+                .child(sparkline(
+                    &summary.tx_history,
+                    net_max_rate,
+                    palette().peach,
+                    36.0,
+                ))
+                .child(kv("スケール上限", format::format_rate(net_max_rate as u64)))
+        };
+
+        v_flex()
+            .id("performance-view")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_3()
+            .child(section_title("パフォーマンス概要"))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_stretch()
+                    .child(card("CPU", palette().blue, cpu_body).flex_1().min_w_0())
+                    .child(card("メモリ", palette().mauve, mem_body).flex_1().min_w_0()),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_stretch()
+                    .child(
+                        card("ストレージ I/O", palette().green, storage_io_body)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        card("ネットワーク I/O", palette().teal, network_io_body)
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            )
+    }
+
+    fn storage_view(&mut self, summary: &Summary) -> Stateful<Div> {
+        let disk_read_hist: Vec<f32> = self.disk_read_history.iter().copied().collect();
+        let disk_write_hist: Vec<f32> = self.disk_write_history.iter().copied().collect();
+        let max_rate = disk_read_hist
+            .iter()
+            .chain(disk_write_hist.iter())
+            .copied()
+            .fold(1_024.0f32, f32::max);
+        let total_io = summary
+            .disk_read_rate
+            .saturating_add(summary.disk_write_rate);
+        let is_pie = self.chart_style == ChartStyle::Pie;
+
+        let summary_body = if is_pie {
+            let slices = vec![
+                PieSlice {
+                    label: "読込".into(),
+                    value_text: format::format_rate(summary.disk_read_rate).into(),
+                    value: summary.disk_read_rate as f32,
+                    color: palette().green,
+                },
+                PieSlice {
+                    label: "書込".into(),
+                    value_text: format::format_rate(summary.disk_write_rate).into(),
+                    value: summary.disk_write_rate as f32,
+                    color: palette().yellow,
+                },
+            ];
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &slices,
+                    92.0,
+                    format::format_rate(total_io),
+                    palette().green,
+                ))
+                .child(kv(
+                    "マウント数",
+                    format!("{} ボリューム", summary.disks.len()),
+                ))
+        } else {
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .child(kv("合計 読込", format::format_rate(summary.disk_read_rate)))
+                        .child(kv(
+                            "合計 書込",
+                            format::format_rate(summary.disk_write_rate),
+                        ))
+                        .child(kv("合計 I/O", format::format_rate(total_io))),
+                )
+                .child(sparkline(&disk_read_hist, max_rate, palette().green, 34.0))
+                .child(sparkline(
+                    &disk_write_hist,
+                    max_rate,
+                    palette().yellow,
+                    34.0,
+                ))
+                .child(kv("スケール上限", format::format_rate(max_rate as u64)))
+        };
+
+        let mut container = v_flex()
+            .id("storage-view")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_3()
+            .child(section_title("ストレージ"))
+            .child(card("ストレージ I/O 速度", palette().green, summary_body))
+            .child(section_title("ボリューム一覧"));
+
+        if summary.disks.is_empty() {
+            container = container.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
+                    .child("検出されたストレージボリュームはありません。"),
+            );
+        } else {
+            for disk in &summary.disks {
+                let body = if is_pie {
+                    let free_pct = (100.0 - disk.percent).max(0.0);
+                    let slices = vec![
+                        PieSlice {
+                            label: "使用中".into(),
+                            value_text: format::format_bytes(disk.used_bytes).into(),
+                            value: disk.percent,
+                            color: usage_color(disk.percent),
+                        },
+                        PieSlice {
+                            label: "空き".into(),
+                            value_text: format::format_bytes(disk.available_bytes).into(),
+                            value: free_pct,
+                            color: palette().surface_hi,
+                        },
+                    ];
+                    v_flex()
+                        .gap_2()
+                        .child(pie_chart_with_legend(
+                            &slices,
+                            72.0,
+                            format!("{:.0}%", disk.percent),
+                            usage_color(disk.percent),
+                        ))
+                        .child(kv(
+                            "読込 / 書込",
+                            format!(
+                                "読 {} · 書 {}",
+                                format::format_rate(disk.read_rate),
+                                format::format_rate(disk.write_rate)
+                            ),
+                        ))
+                } else {
+                    v_flex()
+                        .gap_2()
+                        .child(metric_bar(disk.percent, usage_color(disk.percent)))
+                        .child(kv(
+                            "使用容量",
+                            format!(
+                                "{} ({:.1}%)",
+                                format::format_used_of_total(disk.used_bytes, disk.total_bytes),
+                                disk.percent
+                            ),
+                        ))
+                        .child(kv("空き容量", format::format_bytes(disk.available_bytes)))
+                        .child(kv(
+                            "読込 / 書込",
+                            format!(
+                                "読 {} · 書 {}",
+                                format::format_rate(disk.read_rate),
+                                format::format_rate(disk.write_rate)
+                            ),
+                        ))
+                };
+                container = container.child(card(&disk.mount, usage_color(disk.percent), body));
+            }
+        }
+        container
+    }
+
+    fn network_view(&mut self, summary: &Summary) -> Stateful<Div> {
+        let max_rate = summary
+            .rx_history
+            .iter()
+            .chain(summary.tx_history.iter())
+            .copied()
+            .fold(1_024.0f32, f32::max);
+        let total_net = summary.rx_rate.saturating_add(summary.tx_rate);
+        let is_pie = self.chart_style == ChartStyle::Pie;
+
+        let summary_body = if is_pie {
+            let slices = vec![
+                PieSlice {
+                    label: "受信".into(),
+                    value_text: format::format_rate(summary.rx_rate).into(),
+                    value: summary.rx_rate as f32,
+                    color: palette().teal,
+                },
+                PieSlice {
+                    label: "送信".into(),
+                    value_text: format::format_rate(summary.tx_rate).into(),
+                    value: summary.tx_rate as f32,
+                    color: palette().peach,
+                },
+            ];
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &slices,
+                    92.0,
+                    format::format_rate(total_net),
+                    palette().teal,
+                ))
+                .child(kv("スケール上限", format::format_rate(max_rate as u64)))
+        } else {
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_4()
+                        .child(kv("受信速度", format::format_rate(summary.rx_rate)))
+                        .child(kv("送信速度", format::format_rate(summary.tx_rate)))
+                        .child(kv("合計", format::format_rate(total_net))),
+                )
+                .child(sparkline(
+                    &summary.rx_history,
+                    max_rate,
+                    palette().teal,
+                    34.0,
+                ))
+                .child(sparkline(
+                    &summary.tx_history,
+                    max_rate,
+                    palette().peach,
+                    34.0,
+                ))
+                .child(kv("スケール上限", format::format_rate(max_rate as u64)))
+        };
+
+        let interfaces: Vec<(String, u64, u64)> = self
+            .dashboard
+            .snapshot()
+            .map(|s| {
+                s.network
+                    .interfaces
+                    .iter()
+                    .map(|iface| {
+                        (
+                            iface.name.clone(),
+                            iface.received_bytes,
+                            iface.transmitted_bytes,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut container = v_flex()
+            .id("network-view")
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p_4()
+            .gap_3()
+            .child(section_title("ネットワーク"))
+            .child(card("スループット", palette().teal, summary_body))
+            .child(section_title("インターフェース一覧"));
+
+        if interfaces.is_empty() {
+            container = container.child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().base)))
+                    .child("検出されたネットワークインターフェースはありません。"),
+            );
+        } else {
+            for (name, rx_total, tx_total) in interfaces {
+                let body = v_flex()
+                    .gap_1()
+                    .child(kv("累積受信", format::format_bytes(rx_total)))
+                    .child(kv("累積送信", format::format_bytes(tx_total)));
+                container = container.child(card(&name, palette().teal, body));
+            }
+        }
+        container
+    }
+}
+
 impl Render for TaskManagerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = responsive_layout(f32::from(window.viewport_size().width));
+        let sidebar_width = if self.sidebar_collapsed {
+            SIDEBAR_WIDTH_COLLAPSED
+        } else {
+            SIDEBAR_WIDTH_EXPANDED
+        };
+        let content_width = (f32::from(window.viewport_size().width) - sidebar_width).max(0.0);
+        let layout = responsive_layout(content_width);
         let summary = self.summary();
         let top = self.top_bar(&summary, cx);
-        let tabs = self.tab_bar(cx);
-        let overview = self.overview(&summary, layout);
-        let toolbar = self.toolbar(&summary, layout, cx);
-        let main = self.main_area(layout, cx);
+        let sidebar = self.sidebar(&summary, cx);
+        let body = match self.nav_section {
+            NavSection::Processes => {
+                let tabs = self.tab_bar(cx);
+                let overview = self.overview(&summary, layout);
+                let toolbar = self.toolbar(&summary, layout, cx);
+                let main = self.main_area(layout, cx);
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(tabs)
+                    .child(overview)
+                    .child(toolbar)
+                    .child(main)
+            }
+            NavSection::Performance => v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.performance_view(&summary)),
+            NavSection::Storage => v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.storage_view(&summary)),
+            NavSection::Network => v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(self.network_view(&summary)),
+        };
         let status = self.status_bar(&summary);
         let context_menu = self.context_menu_overlay(window, cx);
         let modal = match self.active_modal() {
@@ -4159,10 +5442,14 @@ impl Render for TaskManagerApp {
             .bg(rgb(palette().base))
             .text_color(rgb(palette().text))
             .child(top)
-            .child(tabs)
-            .child(overview)
-            .child(toolbar)
-            .child(main)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(sidebar)
+                    .child(body),
+            )
             .child(status)
             .children(context_menu)
             .children(modal)
@@ -4286,8 +5573,27 @@ fn display_for_dashboard(dashboard: &Dashboard, redact: bool, value: &str) -> St
     }
 }
 
+fn total_disk_io_rates(disks: &[tm_core::DiskUsageSnapshot]) -> (u64, u64) {
+    disks.iter().fold((0u64, 0u64), |(r, w), disk| {
+        (
+            r.saturating_add(disk.read_bytes_per_sec),
+            w.saturating_add(disk.written_bytes_per_sec),
+        )
+    })
+}
+
+fn push_bounded(buf: &mut VecDeque<f32>, value: f32, cap: usize) {
+    if buf.len() >= cap {
+        buf.pop_front();
+    }
+    buf.push_back(value);
+}
+
 fn build_summary(dashboard: &Dashboard, redact: bool) -> Summary {
     let snapshot = dashboard.snapshot();
+    let (disk_read_rate, disk_write_rate) = snapshot
+        .map(|s| total_disk_io_rates(&s.disks))
+        .unwrap_or((0, 0));
     let cpu_history = dashboard.history().cpu_percent.iter().copied().collect();
     let mem_history = dashboard.history().memory_percent.iter().copied().collect();
     let rx_history = dashboard
@@ -4320,6 +5626,8 @@ fn build_summary(dashboard: &Dashboard, redact: bool) -> Summary {
             .unwrap_or(0.0),
         rx_rate: dashboard.network_rates().0,
         tx_rate: dashboard.network_rates().1,
+        disk_read_rate,
+        disk_write_rate,
         process_count: snapshot.map(|s| s.process_count()).unwrap_or(0),
         visible_count: dashboard.visible_count(),
         hostname: snapshot
@@ -4336,10 +5644,14 @@ fn build_summary(dashboard: &Dashboard, redact: bool) -> Summary {
             .map(|s| {
                 s.disks
                     .iter()
-                    .take(2)
                     .map(|disk| DiskRow {
                         mount: display_for_dashboard(dashboard, redact, &disk.mount_point),
                         percent: disk.used_percent(),
+                        used_bytes: disk.used_bytes,
+                        total_bytes: disk.total_bytes,
+                        available_bytes: disk.available_bytes,
+                        read_rate: disk.read_bytes_per_sec,
+                        write_rate: disk.written_bytes_per_sec,
                     })
                     .collect()
             })
@@ -4674,9 +5986,10 @@ mod tests {
         clamp_menu_position, dialog_command, finish_settings_commit, init_native_visibility,
         key_action, power_summary_text, redact_text, resolve_active_modal, resolve_redaction_env,
         responsive_layout, settings_modal_action, signal_enabled, startup_window_visibility,
-        ActiveModal, BackendInit, FocusRegion, KeyAction, SettingsModalAction, SettingsSnapshot,
-        SummaryCache, CONTEXT_MENU_MARGIN, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH,
-        NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+        ActiveModal, BackendInit, ChartStyle, FocusRegion, GroupTotals, KeyAction,
+        SettingsModalAction, SettingsSnapshot, SummaryCache, CONTEXT_MENU_MARGIN, DETAILS_WIDTH,
+        FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH,
+        OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::{point, px, size, Modifiers};
     use std::sync::Arc;
@@ -5439,11 +6752,17 @@ mod tests {
         let _ = dashboard.apply(Command::SetDetailsVisible(false));
         let _ = dashboard.apply(Command::SetTreeView(true));
 
-        let snapshot =
-            SettingsSnapshot::capture(&dashboard, tm_viewmodel::Theme::Nord, false, false);
+        let snapshot = SettingsSnapshot::capture(
+            &dashboard,
+            tm_viewmodel::Theme::Nord,
+            false,
+            false,
+            ChartStyle::Pie,
+        );
         assert_eq!(snapshot.theme, tm_viewmodel::Theme::Nord);
         assert!(!snapshot.show_app_icons);
         assert!(!snapshot.group_by_type);
+        assert_eq!(snapshot.chart_style, ChartStyle::Pie);
         assert_eq!(snapshot.interval, Duration::from_millis(2_000));
         assert!(!snapshot.details_visible);
         assert!(snapshot.tree_view);
@@ -5457,6 +6776,15 @@ mod tests {
         assert!(!dashboard.tree_view());
         assert!(defaults.show_app_icons);
         assert!(defaults.group_by_type);
+        assert_eq!(defaults.chart_style, ChartStyle::Bar);
+
+        let mut totals = GroupTotals::default();
+        totals.add_process(12.5, 1024, Some(4));
+        totals.add_process(f32::NAN, 2048, None);
+        assert_eq!(totals.count, 2);
+        assert!((totals.cpu_percent - 12.5).abs() < 1e-4);
+        assert_eq!(totals.memory_bytes, 3072);
+        assert_eq!(totals.threads, 4);
 
         // Cancel restores the exact pre-modal snapshot.
         let restored_theme = snapshot.apply_to_dashboard(&mut dashboard);

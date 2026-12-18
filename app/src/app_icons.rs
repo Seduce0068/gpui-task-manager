@@ -80,21 +80,16 @@ pub struct ResolvedAppIcon {
     pub icon_name: Option<String>,
     /// Verified local `.svg` or `.png` file path on disk, if resolved.
     pub icon_path: Option<PathBuf>,
+    /// Whether this process represents a user-facing foreground application
+    /// rather than a browser/Electron child worker, shell, CLI tool, or daemon.
+    pub is_app: bool,
 }
 
 impl ResolvedAppIcon {
     /// Returns `true` when the process should appear under the Applications
     /// ("アプリケーション") group rather than Background Processes.
     pub fn is_foreground_app(&self) -> bool {
-        self.icon_path.is_some()
-            || matches!(
-                self.category,
-                AppIconCategory::Browser
-                    | AppIconCategory::Terminal
-                    | AppIconCategory::Editor
-                    | AppIconCategory::Chat
-                    | AppIconCategory::Media
-            )
+        self.is_app
     }
 }
 
@@ -105,6 +100,8 @@ struct DesktopEntry {
     wm_class: Option<String>,
     icon: Option<String>,
     categories: Vec<String>,
+    no_display: bool,
+    terminal: bool,
 }
 
 /// Indexed map of XDG `.desktop` entries keyed by lowercase executable basename
@@ -189,11 +186,26 @@ impl DesktopIconIndex {
             .map(|entry| entry.categories.as_slice())
             .unwrap_or(&[]);
         let category = classify_category(name, command, desktop_cats);
+        let desktop_visible = matched
+            .map(|entry| !entry.no_display && !entry.terminal)
+            .unwrap_or(true);
+        let is_app = !is_background_child_or_daemon(name, command)
+            && desktop_visible
+            && (icon_path.is_some()
+                || matches!(
+                    category,
+                    AppIconCategory::Browser
+                        | AppIconCategory::Terminal
+                        | AppIconCategory::Editor
+                        | AppIconCategory::Chat
+                        | AppIconCategory::Media
+                ));
 
         ResolvedAppIcon {
             category,
             icon_name,
             icon_path,
+            is_app,
         }
     }
 }
@@ -265,6 +277,7 @@ fn parse_desktop_entry(content: &str) -> Option<DesktopEntry> {
     let mut icon = None;
     let mut categories = Vec::new();
     let mut no_display = false;
+    let mut terminal = false;
 
     for raw_line in content.lines() {
         let line = raw_line.trim();
@@ -306,6 +319,9 @@ fn parse_desktop_entry(content: &str) -> Option<DesktopEntry> {
             "NoDisplay" => {
                 no_display = value.eq_ignore_ascii_case("true");
             }
+            "Terminal" => {
+                terminal = value.eq_ignore_ascii_case("true");
+            }
             _ => {}
         }
     }
@@ -321,6 +337,8 @@ fn parse_desktop_entry(content: &str) -> Option<DesktopEntry> {
         wm_class,
         icon,
         categories,
+        no_display,
+        terminal,
     })
 }
 
@@ -529,15 +547,7 @@ pub fn classify_category(
         "teams",
     ]) {
         AppIconCategory::Chat
-    } else if matches_any(&[
-        "vlc",
-        "mpv",
-        "spotify",
-        "pipewire",
-        "pulseaudio",
-        "obs",
-        "gimp",
-    ]) {
+    } else if matches_any(&["vlc", "mpv", "spotify", "obs", "gimp"]) {
         AppIconCategory::Media
     } else if matches_any(&[
         "systemd",
@@ -550,12 +560,191 @@ pub fn classify_category(
     ]) {
         AppIconCategory::System
     } else if name_l.ends_with('d')
-        || matches_any(&["postgres", "redis", "nginx", "docker", "containerd", "sshd"])
+        || matches_any(&[
+            "postgres",
+            "redis",
+            "nginx",
+            "docker",
+            "containerd",
+            "sshd",
+            "pipewire",
+            "pulseaudio",
+            "wireplumber",
+        ])
     {
         AppIconCategory::Service
     } else {
         AppIconCategory::Generic
     }
+}
+
+/// Returns `true` when `(name, command)` identifies a browser/Electron child
+/// process, worker, helper, interactive shell, build tool, kernel thread, or
+/// system daemon that belongs under Background Processes rather than
+/// Applications.
+pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
+    let raw_name = name.trim();
+    if raw_name.starts_with('[') && raw_name.ends_with(']') {
+        return true;
+    }
+    let name_full = raw_name.to_ascii_lowercase();
+    let name_l = normalize_exec_basename(name).unwrap_or_else(|| name_full.clone());
+    let exec_l = extract_exec_basename(command).unwrap_or_default();
+    let cmd_l = command.to_ascii_lowercase();
+
+    // Known browser / Electron / runtime helper & child process names
+    // (including 15-byte Linux /proc/<pid>/comm truncations such as
+    // "Isolated Web Co" and "Privileged Cont").
+    const CHILD_NAME_PREFIXES: &[&str] = &[
+        "isolated web co",
+        "isolated serv",
+        "web content",
+        "webextensions",
+        "privileged cont",
+        "rdd process",
+        "socket process",
+        "utility process",
+        "gpu process",
+        "file:// content",
+        "forkserver",
+        "audioipc",
+        "chrome_iothread",
+        "chrome_crashpad",
+        "crashpad",
+        "nacl_helper",
+        "plugin-container",
+        "glxtest",
+        "vaapitest",
+        "xdg-desktop-portal",
+        "xdg-document-portal",
+        "xdg-permission-store",
+        "kworker/",
+        "ksoftirqd/",
+        "migration/",
+        "rcu_",
+        "irq/",
+    ];
+    if CHILD_NAME_PREFIXES
+        .iter()
+        .any(|prefix| name_full.starts_with(prefix))
+    {
+        return true;
+    }
+
+    // Command-line flags indicating a child/worker/headless/daemon process
+    // even when argv[0] points to a GUI app executable (e.g. firefox -contentproc,
+    // chrome --type=renderer, electron --type=utility).
+    const CHILD_CMD_FLAGS: &[&str] = &[
+        "-contentproc",
+        "-childid",
+        "--type=renderer",
+        "--type=gpu-process",
+        "--type=utility",
+        "--type=zygote",
+        "--type=ppapi",
+        "--type=broker",
+        "--type=crashpad-handler",
+        "--utility-sub-type=",
+        "--crashpad-handler",
+        "--headless",
+        "--daemon",
+        "--gapplication-service",
+        "--start-as-service",
+    ];
+    if CHILD_CMD_FLAGS.iter().any(|flag| {
+        cmd_l
+            .split_whitespace()
+            .any(|tok| tok == *flag || tok.starts_with(flag))
+    }) {
+        return true;
+    }
+
+    // Shells, CLI multiplexers, build/LSP workers, and desktop/audio daemons.
+    const BACKGROUND_BINARIES: &[&str] = &[
+        "sh",
+        "bash",
+        "zsh",
+        "fish",
+        "dash",
+        "csh",
+        "tcsh",
+        "tmux",
+        "screen",
+        "login",
+        "su",
+        "sudo",
+        "ssh",
+        "sshd",
+        "ssh-agent",
+        "gpg-agent",
+        "cargo",
+        "rustc",
+        "rust-analyzer",
+        "cc1",
+        "ld",
+        "lld",
+        "mold",
+        "cmake",
+        "ninja",
+        "make",
+        "gopls",
+        "clangd",
+        "pylsp",
+        "tsserver",
+        "pipewire",
+        "pipewire-pulse",
+        "wireplumber",
+        "pulseaudio",
+        "dbus-daemon",
+        "dbus-broker",
+        "systemd",
+        "kwin",
+        "kwin_wayland",
+        "kwin_x11",
+        "plasmashell",
+        "kded5",
+        "kded6",
+        "kioslave",
+        "kioslave5",
+        "kioworker",
+        "krunner",
+        "kwalletd",
+        "kwalletd5",
+        "kwalletd6",
+        "baloo_file",
+        "akonadi",
+        "gvfs",
+        "gvfsd",
+        "at-spi-bus-launcher",
+        "at-spi2-registryd",
+        "ibus-daemon",
+        "fcitx",
+        "fcitx5",
+        "dconf-service",
+        "polkitd",
+        "rtkit-daemon",
+        "upowerd",
+        "udisksd",
+        "networkmanager",
+        "wpa_supplicant",
+        "bluetoothd",
+        "avahi-daemon",
+        "cupsd",
+        "colord",
+        "accounts-daemon",
+        "power-profiles-daemon",
+        "thermald",
+        "irqbalance",
+        "cron",
+        "crond",
+        "atd",
+        "rsyslogd",
+        "journald",
+        "udevd",
+    ];
+    BACKGROUND_BINARIES
+        .iter()
+        .any(|needle| matches_exec_token(&name_l, needle) || matches_exec_token(&exec_l, needle))
 }
 
 fn matches_exec_token(candidate: &str, needle: &str) -> bool {
@@ -818,5 +1007,66 @@ Categories=System;TerminalEmulator;
             classify_category("obs-studio", "/usr/bin/obs", &[]),
             AppIconCategory::Media
         );
+    }
+
+    #[test]
+    fn browser_children_shells_and_daemons_classify_as_background() {
+        let base = unique_temp_dir("grouping");
+        let apps = base.join("applications");
+        let icons = base.join("icons");
+        let icon_dir = icons.join("hicolor/scalable/apps");
+        fs::create_dir_all(&apps).expect("apps");
+        fs::create_dir_all(&icon_dir).expect("icon_dir");
+
+        fs::write(
+            apps.join("firefox.desktop"),
+            "[Desktop Entry]
+Exec=/usr/lib/firefox/firefox %u
+Icon=firefox
+Categories=Network;WebBrowser;
+",
+        )
+        .expect("write firefox desktop");
+        fs::write(icon_dir.join("firefox.svg"), "<svg/>").expect("write icon");
+
+        let index = DesktopIconIndex::from_dirs(&[apps], vec![icons]);
+
+        // Main Firefox process is a foreground app.
+        let main_ff = index.resolve("firefox", "/usr/lib/firefox/firefox");
+        assert!(main_ff.is_foreground_app());
+        assert!(main_ff.icon_path.is_some());
+
+        // Firefox content process ("Isolated Web Co" truncated comm) is background,
+        // even though argv[0] is /usr/lib/firefox/firefox.
+        let isolated = index.resolve(
+            "Isolated Web Co",
+            "/usr/lib/firefox/firefox -contentproc -childID 7 -isForBrowser",
+        );
+        assert!(!isolated.is_foreground_app());
+        assert!(isolated.icon_path.is_some());
+
+        // Chrome renderer / GPU helper is background.
+        let chrome_renderer = index.resolve(
+            "chrome",
+            "/opt/google/chrome/chrome --type=renderer --enable-crashpad",
+        );
+        assert!(!chrome_renderer.is_foreground_app());
+
+        // Interactive shells, LSP workers, and audio daemons are background.
+        assert!(!index.resolve("bash", "/bin/bash").is_foreground_app());
+        assert!(!index
+            .resolve("rust-analyzer", "/usr/bin/rust-analyzer")
+            .is_foreground_app());
+        assert!(!index
+            .resolve("pipewire", "/usr/bin/pipewire")
+            .is_foreground_app());
+        assert!(!index.resolve("[kworker/0:1]", "").is_foreground_app());
+
+        // Terminal emulator itself remains a foreground app.
+        assert!(index
+            .resolve("alacritty", "/usr/bin/alacritty")
+            .is_foreground_app());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
