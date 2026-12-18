@@ -292,7 +292,7 @@ impl TaskManagerApp {
         if components.is_empty() {
             system_body = system_body.child(kv("温度", "センサーなし".to_string()));
         } else {
-            for component in components.iter().take(3) {
+            for component in components.iter().take(2) {
                 let label = if component.label.is_empty() {
                     "センサー".to_string()
                 } else {
@@ -317,6 +317,7 @@ impl TaskManagerApp {
 
         let system_card = card("システム", palette().green, system_body)
             .h(px(OVERVIEW_CARD_HEIGHT))
+            .overflow_hidden()
             .flex_1()
             .min_w_0();
 
@@ -549,6 +550,7 @@ impl TaskManagerApp {
             );
         let system_card = card("システム", palette().green, system_body)
             .h(px(OVERVIEW_CARD_HEIGHT))
+            .overflow_hidden()
             .flex_1()
             .min_w_0();
 
