@@ -157,6 +157,7 @@ pub fn parse_semver(version: &str) -> Option<SemVer> {
 }
 
 /// Returns `true` when `latest` is strictly newer than `current`.
+#[cfg(test)]
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     match (parse_semver(current), parse_semver(latest)) {
         (Some(cur), Some(lat)) => lat > cur,
