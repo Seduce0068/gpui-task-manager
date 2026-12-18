@@ -244,6 +244,7 @@ pub struct TaskManagerApp {
     filter_input: FilterInput,
     show_help: bool,
     settings_snapshot: Option<SettingsSnapshot>,
+    settings_error: Option<&'static str>,
     focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -346,6 +347,7 @@ impl TaskManagerApp {
             filter_input: FilterInput::new(),
             show_help: false,
             settings_snapshot: None,
+            settings_error: None,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -580,6 +582,7 @@ impl TaskManagerApp {
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         if self.dashboard.pending_kill().is_none() && self.settings_snapshot.is_none() {
             self.show_help = false;
+            self.settings_error = None;
             self.settings_snapshot = Some(SettingsSnapshot::capture(
                 &self.dashboard,
                 crate::theme::theme(),
@@ -588,17 +591,26 @@ impl TaskManagerApp {
         }
     }
 
-    /// Commits the live-previewed settings to disk and closes the settings modal.
+    /// Commits the live-previewed settings to disk and closes the settings modal
+    /// only if persistence succeeds. On failure, preserves the rollback snapshot
+    /// and surfaces a redacted error notice inside the modal.
     fn commit_settings(&mut self, cx: &mut Context<Self>) {
-        if self.settings_snapshot.take().is_some() {
-            self.save_settings();
-            cx.notify();
+        if self.settings_snapshot.is_none() {
+            return;
         }
+        let save_result = self.try_save_settings();
+        let _closed = finish_settings_commit(
+            &mut self.settings_snapshot,
+            &mut self.settings_error,
+            save_result,
+        );
+        cx.notify();
     }
 
     /// Restores the pre-modal snapshot and closes the settings modal without saving.
     fn cancel_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.settings_snapshot.take() {
+            self.settings_error = None;
             let restored_theme = snapshot.apply_to_dashboard(&mut self.dashboard);
             crate::theme::set_theme(restored_theme);
             if !self.dashboard.details_visible() && self.focus_region == FocusRegion::Details {
@@ -611,6 +623,7 @@ impl TaskManagerApp {
     /// Previews factory-default presentation settings inside the open modal.
     fn reset_settings_preview(&mut self, cx: &mut Context<Self>) {
         if self.settings_snapshot.is_some() {
+            self.settings_error = None;
             let defaults = SettingsSnapshot::defaults();
             let theme = defaults.apply_to_dashboard(&mut self.dashboard);
             crate::theme::set_theme(theme);
@@ -666,8 +679,9 @@ impl TaskManagerApp {
         cx.notify();
     }
 
-    /// Persists the current presentation preferences.
-    fn save_settings(&self) {
+    /// Persists the current presentation preferences, returning a redacted
+    /// user-facing notice when the settings file cannot be written.
+    fn try_save_settings(&self) -> Result<(), &'static str> {
         let settings = Settings {
             version: crate::settings::CURRENT_VERSION,
             interval_ms: self.dashboard.interval().as_millis() as u64,
@@ -684,14 +698,21 @@ impl TaskManagerApp {
                         crate::settings::NOTICE_SAVE_CONFLICT
                     );
                 }
+                Ok(())
             }
             Err(error) => {
                 eprintln!(
                     "gpui-task-manager: {} ({error})",
                     crate::settings::NOTICE_SAVE_FAILED
                 );
+                Err(crate::settings::NOTICE_SAVE_FAILED)
             }
         }
+    }
+
+    /// Persists the current presentation preferences for immediate toolbar toggles.
+    fn save_settings(&self) {
+        let _ = self.try_save_settings();
     }
 
     /// 絞り込み編集を開始する。現在の確定文字列を入力欄へ引き継ぐ。
@@ -809,17 +830,10 @@ impl TaskManagerApp {
             }
             Some(ActiveModal::Settings) => {
                 if !self.filter_input.is_composing() {
-                    let unmodified = !modifiers.control
-                        && !modifiers.platform
-                        && !modifiers.alt
-                        && !modifiers.shift
-                        && !modifiers.function;
-                    let primary = (modifiers.control || modifiers.platform)
-                        && !modifiers.alt
-                        && !modifiers.shift
-                        && !modifiers.function;
-                    if (unmodified && key == "escape") || (primary && key == ",") {
-                        self.cancel_settings(cx);
+                    match settings_modal_action(&key, modifiers) {
+                        Some(SettingsModalAction::Cancel) => self.cancel_settings(cx),
+                        Some(SettingsModalAction::Commit) => self.commit_settings(cx),
+                        None => {}
                     }
                 }
                 cx.stop_propagation();
@@ -2788,10 +2802,29 @@ impl TaskManagerApp {
                                             palette().mantle,
                                         )))
                                         .child(
-                                            "変更は即座にプレビューされます。「保存して閉じる」で設定ファイルへ保存し、キャンセルまたは Esc で元に戻します。",
+                                            "変更は即座にプレビューされます。Ctrl/Cmd+Enter または「保存して閉じる」で永続化し、Esc またはキャンセルで元に戻します。",
                                         ),
                                 ),
                         )
+                        .when_some(self.settings_error, |this, message| {
+                            this.child(
+                                div()
+                                    .id("settings-error")
+                                    .role(Role::Alert)
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(rgb(palette().base))
+                                    .border_1()
+                                    .border_color(rgb(palette().red))
+                                    .text_xs()
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().red,
+                                        palette().base,
+                                    )))
+                                    .child(message),
+                            )
+                        })
                         .child(
                             v_flex()
                                 .gap_2()
@@ -3473,6 +3506,50 @@ fn key_action(
 /// A single Enter always cancels; confirming a signal requires Ctrl/Cmd+Enter or
 /// an explicit click on the confirm button. This is the safety-critical part of
 /// the dialog: an accidental Enter must never terminate a process.
+/// Safe keyboard actions available while the Settings modal is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsModalAction {
+    Cancel,
+    Commit,
+}
+
+/// Resolves key presses inside the Settings modal: Esc or Ctrl/Cmd+, cancels
+/// (restoring the snapshot), and Ctrl/Cmd+Enter commits.
+fn settings_modal_action(key: &str, modifiers: Modifiers) -> Option<SettingsModalAction> {
+    if modifiers.alt || modifiers.shift || modifiers.function {
+        return None;
+    }
+    let primary = modifiers.control || modifiers.platform;
+    match (primary, key) {
+        (false, "escape") | (true, ",") => Some(SettingsModalAction::Cancel),
+        (true, "enter") => Some(SettingsModalAction::Commit),
+        _ => None,
+    }
+}
+
+/// Finalizes a settings modal commit based on the persistence outcome.
+///
+/// Returns `true` when the modal closes (save succeeded). On error, retains
+/// `snapshot` so Cancel/Esc can still roll back cleanly and records the
+/// redacted error notice for display inside the modal.
+fn finish_settings_commit(
+    snapshot: &mut Option<SettingsSnapshot>,
+    error: &mut Option<&'static str>,
+    save_result: Result<(), &'static str>,
+) -> bool {
+    match save_result {
+        Ok(()) => {
+            *snapshot = None;
+            *error = None;
+            true
+        }
+        Err(notice) => {
+            *error = Some(notice);
+            false
+        }
+    }
+}
+
 fn dialog_command(key: &str, modifiers: Modifiers) -> Option<Command> {
     match key {
         "escape" => Some(Command::CancelKill),
@@ -3489,11 +3566,12 @@ mod tests {
     // were imported here.
     use super::{
         accepts_filter_text_input, cached_redaction_env, cached_summary, cgroup_group_text,
-        dialog_command, init_native_visibility, key_action, power_summary_text, redact_text,
-        resolve_active_modal, resolve_redaction_env, responsive_layout, signal_enabled,
-        startup_window_visibility, ActiveModal, BackendInit, FocusRegion, KeyAction,
-        SettingsSnapshot, SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH,
-        NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+        dialog_command, finish_settings_commit, init_native_visibility, key_action,
+        power_summary_text, redact_text, resolve_active_modal, resolve_redaction_env,
+        responsive_layout, settings_modal_action, signal_enabled, startup_window_visibility,
+        ActiveModal, BackendInit, FocusRegion, KeyAction, SettingsModalAction, SettingsSnapshot,
+        SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
+        NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::Modifiers;
     use std::sync::Arc;
@@ -4276,6 +4354,56 @@ mod tests {
         assert_eq!(dashboard.interval(), Duration::from_millis(2_000));
         assert!(!dashboard.details_visible());
         assert!(dashboard.tree_view());
+    }
+
+    #[::core::prelude::v1::test]
+    fn finish_settings_commit_preserves_snapshot_on_save_error() {
+        let original = SettingsSnapshot::defaults();
+        let mut snapshot = Some(original);
+        let mut error = None;
+
+        // Failed save keeps modal open (snapshot intact) and sets redacted notice.
+        let closed = finish_settings_commit(
+            &mut snapshot,
+            &mut error,
+            Err(crate::settings::NOTICE_SAVE_FAILED),
+        );
+        assert!(!closed);
+        assert_eq!(snapshot, Some(original));
+        assert_eq!(error, Some(crate::settings::NOTICE_SAVE_FAILED));
+
+        // Subsequent successful save closes modal and clears error.
+        let closed = finish_settings_commit(&mut snapshot, &mut error, Ok(()));
+        assert!(closed);
+        assert_eq!(snapshot, None);
+        assert_eq!(error, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn settings_modal_action_handles_cancel_and_commit_safely() {
+        assert_eq!(
+            settings_modal_action("escape", plain()),
+            Some(SettingsModalAction::Cancel)
+        );
+        assert_eq!(
+            settings_modal_action(",", ctrl()),
+            Some(SettingsModalAction::Cancel)
+        );
+        assert_eq!(
+            settings_modal_action(",", cmd()),
+            Some(SettingsModalAction::Cancel)
+        );
+        assert_eq!(
+            settings_modal_action("enter", ctrl()),
+            Some(SettingsModalAction::Commit)
+        );
+        assert_eq!(
+            settings_modal_action("enter", cmd()),
+            Some(SettingsModalAction::Commit)
+        );
+        // Plain Enter and unrelated keys never silently commit.
+        assert_eq!(settings_modal_action("enter", plain()), None);
+        assert_eq!(settings_modal_action("tab", plain()), None);
     }
 
     #[::core::prelude::v1::test]
