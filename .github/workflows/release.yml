@@ -12,16 +12,20 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release-linux:
     name: release (linux x86_64)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -46,6 +50,7 @@ jobs:
             gh release upload "$TAG" dist/gpui-task-manager-linux-x86_64 dist/SHA256SUMS --clobber
           else
             gh release create "$TAG" dist/gpui-task-manager-linux-x86_64 dist/SHA256SUMS \
+              --target "$GITHUB_SHA" \
               --title "$TAG" \
               --generate-notes
           fi
