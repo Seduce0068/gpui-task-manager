@@ -383,37 +383,8 @@ impl TaskManagerApp {
     }
 
     pub(super) fn table_totals_bar(&mut self) -> Option<Stateful<Div>> {
-        let total_process_count = self.dashboard.snapshot()?.processes.len();
-        let visible_count = self.dashboard.visible_count();
-        let is_filtered = visible_count < total_process_count;
-
-        let mut app_totals = GroupTotals::default();
-        let mut bg_totals = GroupTotals::default();
-        for visible_index in 0..visible_count {
-            let proc_info = self.dashboard.snapshot().and_then(|snap| {
-                let row_index = *self.dashboard.visible_indices().get(visible_index)?;
-                let proc = snap.processes.get(row_index)?;
-                Some((
-                    proc.name.clone(),
-                    proc.command.clone(),
-                    proc.cpu_percent,
-                    proc.memory_bytes,
-                    proc.threads,
-                ))
-            });
-            let Some((name, command, cpu, mem, threads)) = proc_info else {
-                continue;
-            };
-            if self
-                .app_icon_cache
-                .lookup(&name, &command)
-                .is_foreground_app()
-            {
-                app_totals.add_process(cpu, mem, threads);
-            } else {
-                bg_totals.add_process(cpu, mem, threads);
-            }
-        }
+        let (is_filtered, visible_count, total_process_count, app_totals, bg_totals) =
+            collect_table_totals(&self.dashboard, &mut self.app_icon_cache)?;
 
         let combined_cpu = app_totals.cpu_percent + bg_totals.cpu_percent;
         let combined_mem = app_totals
@@ -1248,4 +1219,49 @@ pub(super) fn format_table_totals_label(
             format::format_cpu_percent(bg_cpu)
         )
     }
+}
+
+pub(super) fn collect_table_totals(
+    dashboard: &Dashboard,
+    app_icon_cache: &mut crate::app_icons::AppIconCache,
+) -> Option<(bool, usize, usize, GroupTotals, GroupTotals)> {
+    let snap = dashboard.snapshot()?;
+    let total_process_count = snap.processes.len();
+    let is_filtered = dashboard.filter().is_active();
+    let visible_indices = dashboard.visible_indices();
+    let visible_count = visible_indices.len();
+
+    let mut app_totals = GroupTotals::default();
+    let mut bg_totals = GroupTotals::default();
+
+    let mut add = |proc: &tm_core::ProcessSnapshot| {
+        if app_icon_cache
+            .lookup(&proc.name, &proc.command)
+            .is_foreground_app()
+        {
+            app_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+        } else {
+            bg_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+        }
+    };
+
+    if is_filtered {
+        for &row_index in visible_indices {
+            if let Some(proc) = snap.processes.get(row_index) {
+                add(proc);
+            }
+        }
+    } else {
+        for proc in &snap.processes {
+            add(proc);
+        }
+    }
+
+    Some((
+        is_filtered,
+        visible_count,
+        total_process_count,
+        app_totals,
+        bg_totals,
+    ))
 }
