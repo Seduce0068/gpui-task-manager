@@ -672,4 +672,37 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn redact_snapshot_masks_disk_device_name() {
+        let ids = RedactionIdentifiers {
+            home: "/home/alice",
+            user: "alice",
+            hostname: "my-host",
+        };
+        let mut snapshot = SystemSnapshot {
+            disks: vec![
+                crate::model::DiskUsageSnapshot {
+                    mount_point: "/home/alice/data".into(),
+                    device_name: Some("my-host-alice-nvme0n1p1".into()),
+                    ..crate::model::DiskUsageSnapshot::default()
+                },
+                crate::model::DiskUsageSnapshot {
+                    mount_point: "/".into(),
+                    device_name: None,
+                    ..crate::model::DiskUsageSnapshot::default()
+                },
+            ],
+            ..SystemSnapshot::default()
+        };
+
+        redact_snapshot(&mut snapshot, &ids);
+
+        assert_eq!(snapshot.disks[0].mount_point, "/home/user/data");
+        assert_eq!(
+            snapshot.disks[0].device_name.as_deref(),
+            Some("host-user-nvme0n1p1")
+        );
+        assert_eq!(snapshot.disks[1].device_name, None);
+    }
 }
