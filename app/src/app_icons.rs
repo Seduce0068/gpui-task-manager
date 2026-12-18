@@ -133,14 +133,21 @@ impl DesktopIconIndex {
             let Ok(read_dir) = fs::read_dir(dir) else {
                 continue;
             };
+            let mut paths = Vec::new();
             for entry in read_dir.flatten() {
-                if scanned >= MAX_DESKTOP_FILES || visited >= MAX_DIR_ENTRIES {
+                if visited >= MAX_DIR_ENTRIES {
                     break;
                 }
                 visited += 1;
                 let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
-                    continue;
+                if path.extension().and_then(|ext| ext.to_str()) == Some("desktop") {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+            for path in paths {
+                if scanned >= MAX_DESKTOP_FILES {
+                    break;
                 }
                 let Ok(meta) = fs::metadata(&path) else {
                     continue;
@@ -1087,6 +1094,35 @@ Categories=Network;WebBrowser;
         assert!(index
             .resolve("alacritty", "/usr/bin/alacritty")
             .is_foreground_app());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn desktop_index_resolution_is_deterministic_across_duplicate_exec_entries() {
+        let base = std::env::temp_dir().join(format!(
+            "gtm-app-icons-order-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).expect("create dir");
+        fs::write(
+            base.join("z-second.desktop"),
+            "[Desktop Entry]\nExec=/usr/bin/demo-app\nIcon=second-icon\nCategories=Utility;\n",
+        )
+        .expect("write z");
+        fs::write(
+            base.join("a-first.desktop"),
+            "[Desktop Entry]\nExec=/usr/bin/demo-app\nIcon=first-icon\nCategories=Utility;\n",
+        )
+        .expect("write a");
+
+        let index = DesktopIconIndex::from_dirs(std::slice::from_ref(&base), Vec::new());
+        let resolved = index.resolve("demo-app", "/usr/bin/demo-app");
+        assert_eq!(resolved.icon_name.as_deref(), Some("first-icon"));
 
         let _ = fs::remove_dir_all(&base);
     }

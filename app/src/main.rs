@@ -462,6 +462,21 @@ fn render_export(snapshot: &tm_core::SystemSnapshot, format: ExportFormat) -> St
     }
 }
 
+const MAX_STDIN_TOKEN_BYTES: u64 = 64 * 1024;
+#[cfg(any(target_os = "linux", test))]
+const MAX_KDEGLOBALS_BYTES: u64 = 64 * 1024;
+
+fn is_virtual_fs_path(path: &std::path::Path) -> bool {
+    path.components()
+        .next()
+        .is_some_and(|first| matches!(first, std::path::Component::RootDir))
+        && path
+            .components()
+            .nth(1)
+            .and_then(|second| second.as_os_str().to_str())
+            .is_some_and(|top| matches!(top, "dev" | "proc" | "sys"))
+}
+
 /// Writes an export atomically to `path` with mode `0600` on Unix.
 ///
 /// A PID/nonce/timestamp temporary file in the target directory is created
@@ -472,6 +487,12 @@ fn render_export(snapshot: &tm_core::SystemSnapshot, format: ExportFormat) -> St
 fn write_export(path: &std::path::Path, contents: &str) -> Result<(), String> {
     use std::io::Write as _;
 
+    if is_virtual_fs_path(path) {
+        return Err(format!(
+            "仮想ファイルシステム配下にはエクスポートできません: {}",
+            path.display()
+        ));
+    }
     let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
     let name = path
         .file_name()
@@ -509,6 +530,7 @@ fn write_export(path: &std::path::Path, contents: &str) -> Result<(), String> {
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
         file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
         std::fs::rename(&temporary, path)?;
         Ok(())
     })();
@@ -523,6 +545,36 @@ fn write_export(path: &std::path::Path, contents: &str) -> Result<(), String> {
     })
 }
 
+fn read_token_from_reader<R: std::io::Read>(reader: R) -> Result<String, (i32, &'static str)> {
+    use std::io::Read as _;
+
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_STDIN_TOKEN_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| (EXIT_INTERNAL, "標準入力からトークンを読み取れませんでした"))?;
+    if bytes.len() as u64 > MAX_STDIN_TOKEN_BYTES {
+        return Err((
+            EXIT_USAGE,
+            "--save-token の入力が大きすぎます（64KiB 以下にしてください）",
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        (
+            EXIT_USAGE,
+            "--save-token には有効な UTF-8 文字列を入力してください",
+        )
+    })?;
+    let token = text.trim();
+    if token.is_empty() || token.lines().count() != 1 {
+        return Err((
+            EXIT_USAGE,
+            "--save-token には空でない 1 行を入力してください",
+        ));
+    }
+    Ok(token.to_string())
+}
+
 /// Runs a headless keyring action and returns a process exit status.
 ///
 /// Only fixed messages are printed: the token value is read from stdin, never
@@ -532,17 +584,14 @@ fn run_token_action(action: TokenAction) -> i32 {
 
     let result = match action {
         TokenAction::Save => {
-            let mut line = String::new();
-            if std::io::stdin().read_line(&mut line).is_err() {
-                eprintln!("gpui-task-manager: 標準入力からトークンを読み取れませんでした");
-                return EXIT_INTERNAL;
-            }
-            let token = line.trim();
-            if token.is_empty() || token.lines().count() != 1 {
-                eprintln!("gpui-task-manager: --save-token には空でない 1 行を入力してください");
-                return EXIT_USAGE;
-            }
-            keyring::save_token(token)
+            let token = match read_token_from_reader(std::io::stdin().lock()) {
+                Ok(token) => token,
+                Err((status, message)) => {
+                    eprintln!("gpui-task-manager: {message}");
+                    return status;
+                }
+            };
+            keyring::save_token(&token)
         }
         TokenAction::Clear => keyring::clear_token(),
     };
@@ -665,6 +714,28 @@ fn parse_kdeglobals_font_scale(contents: &str) -> Option<f32> {
     None
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn read_kdeglobals_bounded(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_KDEGLOBALS_BYTES {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_KDEGLOBALS_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_KDEGLOBALS_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Resolves the effective OS/environment text-scale factor.
 ///
 /// Priority:
@@ -690,13 +761,9 @@ fn resolve_os_text_scale() -> f32 {
             })
             .map(|dir| dir.join("kdeglobals"));
         if let Some(path) = kdeglobals {
-            if let Ok(meta) = std::fs::metadata(&path) {
-                if meta.len() <= 64 * 1024 {
-                    if let Ok(contents) = std::fs::read_to_string(&path) {
-                        if let Some(scale) = parse_kdeglobals_font_scale(&contents) {
-                            return scale;
-                        }
-                    }
+            if let Some(contents) = read_kdeglobals_bounded(&path) {
+                if let Some(scale) = parse_kdeglobals_font_scale(&contents) {
+                    return scale;
                 }
             }
         }
@@ -1199,5 +1266,74 @@ mod tests {
         assert_eq!(parse_kdeglobals_font_scale(invalid), None);
         let missing = "[Icons]\nTheme=breeze\n";
         assert_eq!(parse_kdeglobals_font_scale(missing), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn write_export_rejects_virtual_fs_paths() {
+        for path in [
+            std::path::Path::new("/dev/null"),
+            std::path::Path::new("/proc/self/environ"),
+            std::path::Path::new("/sys/class/power_supply/out.json"),
+        ] {
+            let err = write_export(path, "{}").expect_err("virtual fs path must be rejected");
+            assert!(err.contains("仮想ファイルシステム"), "{err}");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn read_token_from_reader_enforces_size_and_single_line_bounds() {
+        assert_eq!(
+            read_token_from_reader("my-token\n".as_bytes()).as_deref(),
+            Ok("my-token")
+        );
+        assert_eq!(
+            read_token_from_reader("   \n".as_bytes()).unwrap_err().0,
+            EXIT_USAGE
+        );
+        assert_eq!(
+            read_token_from_reader("line1\nline2\n".as_bytes())
+                .unwrap_err()
+                .0,
+            EXIT_USAGE
+        );
+        let oversized = vec![b'x'; (MAX_STDIN_TOKEN_BYTES as usize) + 1];
+        assert_eq!(
+            read_token_from_reader(oversized.as_slice()).unwrap_err().0,
+            EXIT_USAGE
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn read_kdeglobals_bounded_rejects_oversized_and_fifo() {
+        let dir = std::env::temp_dir().join(format!(
+            "gtm-kdeglobals-guard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+
+        let ok = dir.join("kdeglobals");
+        std::fs::write(&ok, "[General]\nfont=Noto Sans,12\n").expect("write ok");
+        assert!(read_kdeglobals_bounded(&ok).is_some());
+
+        let over = dir.join("kdeglobals-over");
+        std::fs::write(&over, vec![b'a'; (MAX_KDEGLOBALS_BYTES as usize) + 1]).expect("write over");
+        assert_eq!(read_kdeglobals_bounded(&over), None);
+
+        #[cfg(unix)]
+        {
+            let fifo = dir.join("kdeglobals-fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo");
+            assert!(status.success(), "mkfifo must succeed");
+            assert_eq!(read_kdeglobals_bounded(&fifo), None);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

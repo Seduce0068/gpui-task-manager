@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Whether self-update is supported on the current OS and CPU architecture.
@@ -67,10 +67,21 @@ pub enum UpdateStatus {
 /// Validates that a download URL belongs strictly to this repository's
 /// GitHub Releases download prefix over HTTPS.
 pub fn is_allowed_download_url(url: &str) -> bool {
-    url.starts_with(ALLOWED_DOWNLOAD_PREFIX)
-        && !url.contains("..")
-        && !url.chars().any(char::is_control)
-        && !url.contains('\\')
+    let Some(suffix) = url.strip_prefix(ALLOWED_DOWNLOAD_PREFIX) else {
+        return false;
+    };
+    if suffix.is_empty()
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || suffix.contains("..")
+        || suffix.contains('\\')
+        || suffix.contains('?')
+        || suffix.contains('#')
+        || suffix.contains('@')
+    {
+        return false;
+    }
+    let lower = suffix.to_ascii_lowercase();
+    !lower.contains("%2e") && !lower.contains("%2f") && !lower.contains("%5c")
 }
 
 /// Parsed semantic version with optional pre-release identifiers.
@@ -334,12 +345,25 @@ fn create_exclusive_temp_path(dir: &Path, prefix: &str) -> Result<PathBuf, Strin
         .unwrap_or(0);
     for attempt in 0..8u32 {
         let candidate = dir.join(format!("{prefix}.{pid}.{nanos}.{attempt}.tmp"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         {
-            Ok(_) => return Ok(candidate),
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(err) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+                        let _ = fs::remove_file(&candidate);
+                        return Err(format!("一時ファイル権限設定失敗: {err}"));
+                    }
+                }
+                return Ok(candidate);
+            }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(format!("一時ファイル作成失敗: {err}")),
         }
@@ -359,7 +383,7 @@ fn truncate_stderr(bytes: &[u8]) -> String {
 }
 
 fn fetch_https_text(url: &str, max_bytes: u64) -> Result<String, String> {
-    let output = Command::new("curl")
+    let mut child = Command::new("curl")
         .args([
             "-fsSL",
             "--proto",
@@ -375,21 +399,41 @@ fn fetch_https_text(url: &str, max_bytes: u64) -> Result<String, String> {
             "Accept: application/vnd.github+json",
             "-H",
             "User-Agent: gpui-task-manager-updater",
+            "--",
             url,
         ])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| format!("curl 実行失敗: {err}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "HTTPS 取得失敗 (status {}){}",
-            output.status,
-            truncate_stderr(&output.stderr)
-        ));
+
+    let mut stdout_bytes = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut stdout_bytes)
+            .map_err(|err| format!("curl 応答読込失敗: {err}"))?;
     }
-    if output.stdout.len() as u64 > max_bytes {
+    if stdout_bytes.len() as u64 > max_bytes {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err("レスポンスサイズが上限を超えています".to_string());
     }
-    String::from_utf8(output.stdout).map_err(|err| format!("UTF-8 変換失敗: {err}"))
+    let mut stderr_bytes = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(4096).read_to_end(&mut stderr_bytes);
+    }
+    let status = child
+        .wait()
+        .map_err(|err| format!("curl 終了待機失敗: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "HTTPS 取得失敗 (status {}){}",
+            status,
+            truncate_stderr(&stderr_bytes)
+        ));
+    }
+    String::from_utf8(stdout_bytes).map_err(|err| format!("UTF-8 変換失敗: {err}"))
 }
 
 fn download_https_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), String> {
@@ -410,6 +454,7 @@ fn download_https_file(url: &str, dest: &Path, max_bytes: u64) -> Result<(), Str
             &max_bytes.to_string(),
             "-o",
             dest_str,
+            "--",
             url,
         ])
         .output()
@@ -489,6 +534,49 @@ mod tests {
         assert!(!is_allowed_download_url(
             "https://github.com/Seduce0068/gpui-task-manager/releases/download/v0.2.0/../other"
         ));
+        assert!(!is_allowed_download_url(ALLOWED_DOWNLOAD_PREFIX));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-task-manager/releases/download/v0.2.0/a?foo=1"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-task-manager/releases/download/v0.2.0/a#frag"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-task-manager/releases/download/v0.2.0/%2e%2e/other"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-task-manager/releases/download/v0.2.0/a%2Fb"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-task-manager/releases/download/v0.2.0/a b"
+        ));
+        assert!(!is_allowed_download_url(
+            "https://github.com/Seduce0068/gpui-task-manager/releases/download/v0.2.0/@evil"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_exclusive_temp_path_uses_private_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "gtm-updater-tmp-mode-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = create_exclusive_temp_path(&dir, ".test-update").expect("create temp");
+        let mode = fs::symlink_metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
