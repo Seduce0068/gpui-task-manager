@@ -4654,7 +4654,9 @@ impl EntityInputHandler for TaskManagerApp {
             ..Default::default()
         }
     }
+}
 
+impl TaskManagerApp {
     fn sidebar(&mut self, summary: &Summary, cx: &mut Context<Self>) -> Stateful<Div> {
         let collapsed = self.sidebar_collapsed;
         let width = if collapsed {
