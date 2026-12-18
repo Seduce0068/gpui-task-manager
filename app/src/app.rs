@@ -26,6 +26,7 @@ use crate::app_icons::{AppIconCache, AppIconCategory};
 use crate::settings::Settings;
 use crate::theme::*;
 use crate::ui::{action_button, card, kv, metric_bar, pill, section_title, sparkline};
+use crate::updater::{self, UpdateStatus};
 
 const COL_CPU: f32 = 76.0;
 const COL_MEMORY: f32 = 96.0;
@@ -182,6 +183,13 @@ struct SummaryCache {
     summary: Arc<Summary>,
 }
 
+/// Row rendered inside the virtualised process table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayRow {
+    GroupHeader { label: &'static str, count: usize },
+    Process { visible_index: usize },
+}
+
 /// Snapshot of presentation settings captured when the Settings modal opens.
 ///
 /// Enables live preview inside the modal while guaranteeing clean rollback on
@@ -193,6 +201,9 @@ struct SettingsSnapshot {
     details_visible: bool,
     tree_view: bool,
     show_app_icons: bool,
+    group_by_type: bool,
+    update_status: UpdateStatus,
+    group_by_type: bool,
 }
 
 impl SettingsSnapshot {
@@ -204,16 +215,25 @@ impl SettingsSnapshot {
             details_visible: defaults.details_visible,
             tree_view: defaults.tree_view,
             show_app_icons: true,
+            group_by_type: true,
+            update_status: UpdateStatus::Idle,
+            group_by_type: true,
         }
     }
 
-    fn capture(dashboard: &Dashboard, theme: tm_viewmodel::Theme, show_app_icons: bool) -> Self {
+    fn capture(
+        dashboard: &Dashboard,
+        theme: tm_viewmodel::Theme,
+        show_app_icons: bool,
+        group_by_type: bool,
+    ) -> Self {
         Self {
             theme,
             interval: dashboard.interval(),
             details_visible: dashboard.details_visible(),
             tree_view: dashboard.tree_view(),
             show_app_icons,
+            group_by_type,
         }
     }
 
@@ -603,6 +623,7 @@ impl TaskManagerApp {
                 &self.dashboard,
                 crate::theme::theme(),
                 self.show_app_icons,
+                self.group_by_type,
             ));
             cx.notify();
         }
@@ -630,6 +651,7 @@ impl TaskManagerApp {
             self.settings_error = None;
             let restored_theme = snapshot.apply_to_dashboard(&mut self.dashboard);
             self.show_app_icons = snapshot.show_app_icons;
+            self.group_by_type = snapshot.group_by_type;
             crate::theme::set_theme(restored_theme);
             if !self.dashboard.details_visible() && self.focus_region == FocusRegion::Details {
                 self.focus_region = FocusRegion::Table;
@@ -645,9 +667,59 @@ impl TaskManagerApp {
             let defaults = SettingsSnapshot::defaults();
             let theme = defaults.apply_to_dashboard(&mut self.dashboard);
             self.show_app_icons = defaults.show_app_icons;
+            self.group_by_type = defaults.group_by_type;
             crate::theme::set_theme(theme);
             cx.notify();
         }
+    }
+
+    fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_status,
+            UpdateStatus::Checking | UpdateStatus::Installing { .. }
+        ) {
+            return;
+        }
+        self.update_status = UpdateStatus::Checking;
+        cx.notify();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let task = cx
+            .background_executor()
+            .spawn(async move { updater::check_for_update(&current) });
+        cx.spawn(async move |this, cx| {
+            let status = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_status = status;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn install_available_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateStatus::Available {
+            version,
+            asset_url,
+            sha256,
+        } = self.update_status.clone()
+        else {
+            return;
+        };
+        self.update_status = UpdateStatus::Installing {
+            version: version.clone(),
+        };
+        cx.notify();
+        let task = cx
+            .background_executor()
+            .spawn(async move { updater::install_update(&version, &asset_url, &sha256) });
+        cx.spawn(async move |this, cx| {
+            let status = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_status = status;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Opens the help overlay unless a higher-priority modal is open.
@@ -2074,15 +2146,100 @@ impl TaskManagerApp {
             .children(headers)
     }
 
+    fn build_display_rows(&mut self) -> Vec<DisplayRow> {
+        let visible_count = self.dashboard.visible_count();
+        if !self.group_by_type || self.dashboard.tree_view() {
+            return (0..visible_count)
+                .map(|visible_index| DisplayRow::Process { visible_index })
+                .collect();
+        }
+        let mut apps = Vec::new();
+        let mut background = Vec::new();
+        for visible_index in 0..visible_count {
+            let is_app = self
+                .dashboard
+                .snapshot()
+                .and_then(|snap| {
+                    let row_index = *self.dashboard.visible_indices().get(visible_index)?;
+                    let proc = snap.processes.get(row_index)?;
+                    Some((proc.name.clone(), proc.command.clone()))
+                })
+                .map(|(name, command)| {
+                    self.app_icon_cache
+                        .lookup(&name, &command)
+                        .is_foreground_app()
+                })
+                .unwrap_or(false);
+            if is_app {
+                apps.push(visible_index);
+            } else {
+                background.push(visible_index);
+            }
+        }
+        let mut rows = Vec::with_capacity(visible_count + 2);
+        if !apps.is_empty() {
+            rows.push(DisplayRow::GroupHeader {
+                label: "アプリケーション",
+                count: apps.len(),
+            });
+            rows.extend(
+                apps.into_iter()
+                    .map(|visible_index| DisplayRow::Process { visible_index }),
+            );
+        }
+        if !background.is_empty() {
+            rows.push(DisplayRow::GroupHeader {
+                label: "バックグラウンド プロセス",
+                count: background.len(),
+            });
+            rows.extend(
+                background
+                    .into_iter()
+                    .map(|visible_index| DisplayRow::Process { visible_index }),
+            );
+        }
+        rows
+    }
+
+    fn process_group_header(&self, label: &'static str, count: usize) -> AnyElement {
+        div()
+            .w_full()
+            .h(px(28.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .justify_between()
+            .bg(rgb(palette().mantle))
+            .border_b_1()
+            .border_color(rgb(palette().surface))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette().blue))
+                    .child(format!("{label} ({count})")),
+            )
+            .into_any_element()
+    }
+
     fn process_list(&mut self, cx: &mut Context<Self>) -> Div {
         let count = self.dashboard.visible_count();
+        let display_rows = self.build_display_rows();
+        let display_count = display_rows.len();
         let list = uniform_list(
             "process-list",
-            count,
+            display_count,
             cx.processor(
                 move |this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
                     range
-                        .filter_map(|index| this.process_row(index, cx))
+                        .filter_map(|index| match display_rows.get(index).copied()? {
+                            DisplayRow::GroupHeader { label, count } => {
+                                Some(this.process_group_header(label, count))
+                            }
+                            DisplayRow::Process { visible_index } => {
+                                this.process_row(visible_index, cx)
+                            }
+                        })
                         .collect::<Vec<_>>()
                 },
             ),
@@ -3065,6 +3222,8 @@ impl TaskManagerApp {
         let details_visible = self.dashboard.details_visible();
         let tree_view = self.dashboard.tree_view();
         let show_app_icons = self.show_app_icons;
+        let group_by_type = self.group_by_type;
+        let update_status = self.update_status.clone();
 
         let mut theme_rows: Vec<Div> = Vec::new();
         for pair in tm_viewmodel::Theme::ALL.chunks(2) {
@@ -3373,7 +3532,126 @@ impl TaskManagerApp {
                                                 cx.notify();
                                             }),
                                         )),
-                                ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(palette().base))
+                                        .border_1()
+                                        .border_color(rgb(palette().surface))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(palette().text))
+                                                .child("アプリ／バックグラウンドを分類表示 (セッション内)"),
+                                        )
+                                        .child(action_button(
+                                            "settings-toggle-group-by-type",
+                                            if group_by_type { "ON" } else { "OFF" },
+                                            if group_by_type {
+                                                palette().blue
+                                            } else {
+                                                palette().surface_hi
+                                            },
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                this.group_by_type = !this.group_by_type;
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .child({
+                                    let (status_label, status_color) = match &update_status {
+                                        UpdateStatus::Idle => (
+                                            format!("現在: v{}", env!("CARGO_PKG_VERSION")),
+                                            palette().subtext,
+                                        ),
+                                        UpdateStatus::Checking => {
+                                            ("更新を確認中…".to_string(), palette().blue)
+                                        }
+                                        UpdateStatus::UpToDate { latest } => {
+                                            (format!("最新です ({latest})"), palette().green)
+                                        }
+                                        UpdateStatus::Available { version, .. } => (
+                                            format!("新バージョン {version} が利用可能"),
+                                            palette().yellow,
+                                        ),
+                                        UpdateStatus::Installing { version } => (
+                                            format!("{version} をダウンロード・検証中…"),
+                                            palette().blue,
+                                        ),
+                                        UpdateStatus::Installed { version } => (
+                                            format!("{version} を設置済み（再起動で反映）"),
+                                            palette().green,
+                                        ),
+                                        UpdateStatus::Error(err) => {
+                                            (format!("エラー: {err}"), palette().red)
+                                        }
+                                    };
+                                    let is_available =
+                                        matches!(update_status, UpdateStatus::Available { .. });
+                                    let is_busy = matches!(
+                                        update_status,
+                                        UpdateStatus::Checking | UpdateStatus::Installing { .. }
+                                    );
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(palette().base))
+                                        .border_1()
+                                        .border_color(rgb(palette().surface))
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(palette().text))
+                                                        .child("アップデート (GitHub Releases)"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(rgb(status_color))
+                                                        .overflow_hidden()
+                                                        .child(status_label),
+                                                ),
+                                        )
+                                        .child(if is_available {
+                                            action_button(
+                                                "settings-install-update",
+                                                "更新をインストール",
+                                                palette().blue,
+                                                true,
+                                                cx.listener(|this, _event, window, cx| {
+                                                    this.focus_handle.focus(window, cx);
+                                                    this.install_available_update(cx);
+                                                }),
+                                            )
+                                        } else {
+                                            action_button(
+                                                "settings-check-update",
+                                                "アップデート確認",
+                                                palette().surface_hi,
+                                                !is_busy,
+                                                cx.listener(|this, _event, window, cx| {
+                                                    this.focus_handle.focus(window, cx);
+                                                    this.check_for_updates(cx);
+                                                }),
+                                            )
+                                        })
+                                }),
                         )
                         .child(
                             h_flex()
@@ -5143,9 +5421,11 @@ mod tests {
         let _ = dashboard.apply(Command::SetDetailsVisible(false));
         let _ = dashboard.apply(Command::SetTreeView(true));
 
-        let snapshot = SettingsSnapshot::capture(&dashboard, tm_viewmodel::Theme::Nord, false);
+        let snapshot =
+            SettingsSnapshot::capture(&dashboard, tm_viewmodel::Theme::Nord, false, false);
         assert_eq!(snapshot.theme, tm_viewmodel::Theme::Nord);
         assert!(!snapshot.show_app_icons);
+        assert!(!snapshot.group_by_type);
         assert_eq!(snapshot.interval, Duration::from_millis(2_000));
         assert!(!snapshot.details_visible);
         assert!(snapshot.tree_view);
@@ -5158,6 +5438,7 @@ mod tests {
         assert!(dashboard.details_visible());
         assert!(!dashboard.tree_view());
         assert!(defaults.show_app_icons);
+        assert!(defaults.group_by_type);
 
         // Cancel restores the exact pre-modal snapshot.
         let restored_theme = snapshot.apply_to_dashboard(&mut dashboard);

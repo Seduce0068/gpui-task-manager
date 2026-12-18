@@ -348,7 +348,7 @@ pub fn demo_snapshot(tick: u64) -> SystemSnapshot {
             let cpu_percent = if demo.base_cpu == 0.0 {
                 0.0
             } else {
-                (demo.base_cpu + noise * 6.0).min(399.0)
+                (demo.base_cpu + noise * 6.0).min(100.0)
             };
             // A zero base means kernel threads / zombies: keep RSS and virtual
             // memory at 0 for every tick, just like `base_cpu == 0.0` above.

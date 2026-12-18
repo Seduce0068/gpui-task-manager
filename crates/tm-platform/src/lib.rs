@@ -609,14 +609,15 @@ impl NativeProbe {
     /// Builds the process list and records the accumulated CPU time of every
     /// process for the next sample.
     ///
-    /// `cpu_percent` is `delta(accumulated_cpu_ms) / delta(wall_ms) * 100`, so
-    /// it is `0.0` for the first sample of a process (matching `sysinfo`'s
-    /// documented first-sample behaviour) and can exceed 100 on multicore
-    /// systems.
+    /// `cpu_percent` is normalised to total logical CPU capacity
+    /// (`delta(accumulated_cpu_ms) / (delta(wall_ms) * logical_cpus) * 100`),
+    /// clamped to `0.0..=100.0` so multiple processes do not each report
+    /// `100%` and the sum stays within total machine capacity (`<= 100%`).
     fn process_snapshots(
         &self,
         elapsed_ms: u64,
     ) -> (Vec<ProcessSnapshot>, HashMap<ProcessKey, u64>) {
+        let logical_cpus = self.system.cpus().len().max(1) as f64;
         let mut next_cpu_ms = HashMap::with_capacity(self.system.processes().len());
         let mut processes = self
             .system
@@ -657,7 +658,8 @@ impl NativeProbe {
                 let cpu_percent = match self.previous_cpu_ms.get(&key) {
                     Some(previous) if elapsed_ms > 0 => {
                         let delta = cpu_ms.saturating_sub(*previous);
-                        (delta as f64 / elapsed_ms as f64 * 100.0).max(0.0) as f32
+                        (delta as f64 / (elapsed_ms as f64 * logical_cpus) * 100.0)
+                            .clamp(0.0, 100.0) as f32
                     }
                     _ => 0.0,
                 };
@@ -1963,7 +1965,7 @@ mod tests {
         // capacity. `sysinfo`'s own `Process::cpu_usage()` used to saturate at
         // `cores * 100` on this machine because a process refresh takes longer
         // than its minimum CPU interval; this guards against a regression.
-        let capacity = second.cpu.core_count() as f32 * 100.0;
+        let capacity = 100.0f32;
         let mut process_sum = 0.0f32;
         for process in &second.processes {
             assert!(
@@ -1973,14 +1975,14 @@ mod tests {
             );
             assert!(
                 process.cpu_percent <= capacity,
-                "process CPU percent {} exceeds machine capacity {capacity}",
+                "process CPU percent {} exceeds normalised capacity {capacity}",
                 process.cpu_percent
             );
             process_sum += process.cpu_percent;
         }
         assert!(
-            process_sum <= capacity * 2.0,
-            "sum of process CPU percentages {process_sum} is implausible for {capacity}% capacity"
+            process_sum <= capacity * 1.5,
+            "sum of process CPU percentages {process_sum} is implausible for {capacity}% normalised capacity"
         );
     }
 

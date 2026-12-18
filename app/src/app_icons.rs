@@ -82,6 +82,22 @@ pub struct ResolvedAppIcon {
     pub icon_path: Option<PathBuf>,
 }
 
+impl ResolvedAppIcon {
+    /// Returns `true` when the process should appear under the Applications
+    /// ("アプリケーション") group rather than Background Processes.
+    pub fn is_foreground_app(&self) -> bool {
+        self.icon_path.is_some()
+            || matches!(
+                self.category,
+                AppIconCategory::Browser
+                    | AppIconCategory::Terminal
+                    | AppIconCategory::Editor
+                    | AppIconCategory::Chat
+                    | AppIconCategory::Media
+            )
+    }
+}
+
 /// Parsed fields extracted from a single `[Desktop Entry]` section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DesktopEntry {

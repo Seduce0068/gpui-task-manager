@@ -32,6 +32,7 @@ mod private_dir;
 mod settings;
 mod theme;
 mod ui;
+mod updater;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::prelude::*;
