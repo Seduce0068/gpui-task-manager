@@ -178,6 +178,52 @@ struct SummaryCache {
     summary: Arc<Summary>,
 }
 
+/// Snapshot of presentation settings captured when the Settings modal opens.
+///
+/// Enables live preview inside the modal while guaranteeing clean rollback on
+/// Cancel or Escape without touching the persisted settings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettingsSnapshot {
+    theme: tm_viewmodel::Theme,
+    interval: Duration,
+    details_visible: bool,
+    tree_view: bool,
+}
+
+impl SettingsSnapshot {
+    fn defaults() -> Self {
+        let defaults = Settings::default();
+        Self {
+            theme: defaults.theme,
+            interval: Duration::from_millis(defaults.interval_ms),
+            details_visible: defaults.details_visible,
+            tree_view: defaults.tree_view,
+        }
+    }
+
+    fn capture(dashboard: &Dashboard, theme: tm_viewmodel::Theme) -> Self {
+        Self {
+            theme,
+            interval: dashboard.interval(),
+            details_visible: dashboard.details_visible(),
+            tree_view: dashboard.tree_view(),
+        }
+    }
+
+    /// Applies this snapshot to `dashboard` without persisting to disk and
+    /// returns the theme that should be restored on the shell palette.
+    fn apply_to_dashboard(&self, dashboard: &mut Dashboard) -> tm_viewmodel::Theme {
+        for command in [
+            Command::SetInterval(self.interval),
+            Command::SetDetailsVisible(self.details_visible),
+            Command::SetTreeView(self.tree_view),
+        ] {
+            let _ = dashboard.apply(command);
+        }
+        self.theme
+    }
+}
+
 /// Native application state.
 pub struct TaskManagerApp {
     dashboard: Dashboard,
@@ -197,6 +243,8 @@ pub struct TaskManagerApp {
     /// すべて [`EntityInputHandler`] 経由でここを通る。
     filter_input: FilterInput,
     show_help: bool,
+    settings_snapshot: Option<SettingsSnapshot>,
+    settings_error: Option<&'static str>,
     focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -298,6 +346,8 @@ impl TaskManagerApp {
             filter_editing: false,
             filter_input: FilterInput::new(),
             show_help: false,
+            settings_snapshot: None,
+            settings_error: None,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -520,12 +570,70 @@ impl TaskManagerApp {
     /// read from this single source of truth so confirmation dialogs always take
     /// precedence over the help overlay and two modals can never stack.
     fn active_modal(&self) -> Option<ActiveModal> {
-        resolve_active_modal(self.dashboard.pending_kill().is_some(), self.show_help)
+        resolve_active_modal(
+            self.dashboard.pending_kill().is_some(),
+            self.settings_snapshot.is_some(),
+            self.show_help,
+        )
     }
 
-    /// Opens the help overlay unless a higher-priority confirmation dialog is open.
+    /// Opens the settings modal unless a confirmation dialog is active,
+    /// capturing a snapshot so live previews can be rolled back on cancel.
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.dashboard.pending_kill().is_none() && self.settings_snapshot.is_none() {
+            self.show_help = false;
+            self.settings_error = None;
+            self.settings_snapshot = Some(SettingsSnapshot::capture(
+                &self.dashboard,
+                crate::theme::theme(),
+            ));
+            cx.notify();
+        }
+    }
+
+    /// Commits the live-previewed settings to disk and closes the settings modal
+    /// only if persistence succeeds. On failure, preserves the rollback snapshot
+    /// and surfaces a redacted error notice inside the modal.
+    fn commit_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_snapshot.is_none() {
+            return;
+        }
+        let save_result = self.try_save_settings();
+        let _closed = finish_settings_commit(
+            &mut self.settings_snapshot,
+            &mut self.settings_error,
+            save_result,
+        );
+        cx.notify();
+    }
+
+    /// Restores the pre-modal snapshot and closes the settings modal without saving.
+    fn cancel_settings(&mut self, cx: &mut Context<Self>) {
+        if let Some(snapshot) = self.settings_snapshot.take() {
+            self.settings_error = None;
+            let restored_theme = snapshot.apply_to_dashboard(&mut self.dashboard);
+            crate::theme::set_theme(restored_theme);
+            if !self.dashboard.details_visible() && self.focus_region == FocusRegion::Details {
+                self.focus_region = FocusRegion::Table;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Previews factory-default presentation settings inside the open modal.
+    fn reset_settings_preview(&mut self, cx: &mut Context<Self>) {
+        if self.settings_snapshot.is_some() {
+            self.settings_error = None;
+            let defaults = SettingsSnapshot::defaults();
+            let theme = defaults.apply_to_dashboard(&mut self.dashboard);
+            crate::theme::set_theme(theme);
+            cx.notify();
+        }
+    }
+
+    /// Opens the help overlay unless a higher-priority modal is open.
     fn open_help(&mut self, cx: &mut Context<Self>) {
-        if self.dashboard.pending_kill().is_none() {
+        if self.dashboard.pending_kill().is_none() && self.settings_snapshot.is_none() {
             self.show_help = true;
             cx.notify();
         }
@@ -571,8 +679,9 @@ impl TaskManagerApp {
         cx.notify();
     }
 
-    /// Persists the current presentation preferences.
-    fn save_settings(&self) {
+    /// Persists the current presentation preferences, returning a redacted
+    /// user-facing notice when the settings file cannot be written.
+    fn try_save_settings(&self) -> Result<(), &'static str> {
         let settings = Settings {
             version: crate::settings::CURRENT_VERSION,
             interval_ms: self.dashboard.interval().as_millis() as u64,
@@ -589,14 +698,21 @@ impl TaskManagerApp {
                         crate::settings::NOTICE_SAVE_CONFLICT
                     );
                 }
+                Ok(())
             }
             Err(error) => {
                 eprintln!(
                     "gpui-task-manager: {} ({error})",
                     crate::settings::NOTICE_SAVE_FAILED
                 );
+                Err(crate::settings::NOTICE_SAVE_FAILED)
             }
         }
+    }
+
+    /// Persists the current presentation preferences for immediate toolbar toggles.
+    fn save_settings(&self) {
+        let _ = self.try_save_settings();
     }
 
     /// 絞り込み編集を開始する。現在の確定文字列を入力欄へ引き継ぐ。
@@ -708,6 +824,17 @@ impl TaskManagerApp {
             Some(ActiveModal::ConfirmKill) => {
                 if let Some(command) = dialog_command(&key, modifiers) {
                     self.handle_command(command, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+            Some(ActiveModal::Settings) => {
+                if !self.filter_input.is_composing() {
+                    match settings_modal_action(&key, modifiers) {
+                        Some(SettingsModalAction::Cancel) => self.cancel_settings(cx),
+                        Some(SettingsModalAction::Commit) => self.commit_settings(cx),
+                        None => {}
+                    }
                 }
                 cx.stop_propagation();
                 return;
@@ -839,6 +966,7 @@ impl TaskManagerApp {
                 cx.stop_propagation();
             }
             KeyAction::Refresh => self.handle_command(Command::Tick, cx),
+            KeyAction::ShowSettings => self.open_settings(cx),
             KeyAction::ShowHelp => self.open_help(cx),
             KeyAction::ClearFilter => {
                 if self.dashboard.filter().is_active() {
@@ -928,6 +1056,16 @@ impl TaskManagerApp {
                         cx.listener(|this, _event, window, cx| {
                             this.focus_handle.focus(window, cx);
                             this.handle_command(Command::ToggleDetails, cx);
+                        }),
+                    ))
+                    .child(action_button(
+                        "show-settings",
+                        "設定",
+                        palette().surface_hi,
+                        true,
+                        cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.open_settings(cx);
                         }),
                     ))
                     .child(action_button(
@@ -2405,6 +2543,7 @@ impl TaskManagerApp {
             ("Ctrl+K / Cmd+K", "選択プロセスの終了"),
             ("F2", "詳細パネルの表示切替"),
             ("F5", "今すぐ更新"),
+            ("Ctrl+, / Cmd+,", "設定画面を開く / 閉じる"),
             ("F1 / Esc", "このヘルプを開く / 閉じる"),
             ("Enter", "確認ダイアログをキャンセル（安全側）"),
             ("Ctrl/Cmd+Enter", "確認ダイアログでシグナルを実行"),
@@ -2490,6 +2629,334 @@ impl TaskManagerApp {
                                 )),
                         )
                         .children(rows),
+                ),
+        )
+    }
+    fn settings_overlay(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        self.settings_snapshot?;
+        let current_theme = crate::theme::theme();
+        let active_interval = self.dashboard.interval();
+        let details_visible = self.dashboard.details_visible();
+        let tree_view = self.dashboard.tree_view();
+
+        let mut theme_rows: Vec<Div> = Vec::new();
+        for pair in tm_viewmodel::Theme::ALL.chunks(2) {
+            let mut row = h_flex().gap_2().items_stretch();
+            for &candidate in pair {
+                let active = candidate == current_theme;
+                let preview = palette_for(candidate);
+                let swatches = [
+                    preview.base,
+                    preview.mantle,
+                    preview.blue,
+                    preview.green,
+                    preview.red,
+                ];
+                let card_bg = if active {
+                    palette().surface
+                } else {
+                    palette().base
+                };
+                let swatch_row =
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .children(swatches.into_iter().map(|color| {
+                            div()
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .rounded_sm()
+                                .bg(rgb(color))
+                                .border_1()
+                                .border_color(rgb(palette().surface_hi))
+                        }));
+                row = row.child(
+                    v_flex()
+                        .id(format!("settings-theme-{}", candidate.slug()))
+                        .role(Role::Button)
+                        .aria_label(format!("テーマ: {}", candidate.label()))
+                        .flex_1()
+                        .min_w_0()
+                        .p_3()
+                        .gap_2()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(rgb(card_bg))
+                        .border_1()
+                        .border_color(rgb(if active {
+                            palette().blue
+                        } else {
+                            palette().surface
+                        }))
+                        .hover(|style| style.bg(rgb(palette().surface)))
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            crate::theme::set_theme(candidate);
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(if active {
+                                            FontWeight::BOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(rgb(palette().text))
+                                        .child(candidate.label()),
+                                )
+                                .when(active, |this| {
+                                    this.child(pill(
+                                        "使用中",
+                                        filled_button_text_color(palette().base, palette().blue),
+                                        palette().blue,
+                                    ))
+                                }),
+                        )
+                        .child(swatch_row),
+                );
+            }
+            theme_rows.push(row);
+        }
+
+        let interval_buttons: Vec<Stateful<Div>> = [
+            (500u64, "0.5s"),
+            (1_000, "1s"),
+            (2_000, "2s"),
+            (5_000, "5s"),
+        ]
+        .into_iter()
+        .map(|(millis, label)| {
+            let active = active_interval == Duration::from_millis(millis);
+            action_button(
+                format!("settings-interval-{millis}"),
+                label,
+                if active {
+                    palette().blue
+                } else {
+                    palette().surface_hi
+                },
+                true,
+                cx.listener(move |this, _event, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    let _ = this
+                        .dashboard
+                        .apply(Command::SetInterval(Duration::from_millis(millis)));
+                    cx.notify();
+                }),
+            )
+        })
+        .collect();
+
+        Some(
+            div()
+                .id("settings-overlay")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x000000A6))
+                .occlude()
+                .on_click(cx.listener(|this, _event, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.cancel_settings(cx);
+                }))
+                .child(
+                    v_flex()
+                        .id("settings-dialog")
+                        .role(Role::Dialog)
+                        .aria_label("表示設定")
+                        .on_click(cx.listener(|_this, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }))
+                        .w(px(580.0))
+                        .p_5()
+                        .gap_4()
+                        .rounded_lg()
+                        .bg(rgb(palette().mantle))
+                        .border_1()
+                        .border_color(rgb(palette().surface))
+                        .shadow_lg()
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("設定"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(on_fill_text_color(
+                                            palette().muted,
+                                            palette().mantle,
+                                        )))
+                                        .child(
+                                            "変更は即座にプレビューされます。Ctrl/Cmd+Enter または「保存して閉じる」で永続化し、Esc またはキャンセルで元に戻します。",
+                                        ),
+                                ),
+                        )
+                        .when_some(self.settings_error, |this, message| {
+                            this.child(
+                                div()
+                                    .id("settings-error")
+                                    .role(Role::Alert)
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(rgb(palette().base))
+                                    .border_1()
+                                    .border_color(rgb(palette().red))
+                                    .text_xs()
+                                    .text_color(rgb(on_fill_text_color(
+                                        palette().red,
+                                        palette().base,
+                                    )))
+                                    .child(message),
+                            )
+                        })
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .child(section_title("テーマ（カラーモード）"))
+                                .children(theme_rows),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .child(section_title("更新間隔"))
+                                .child(h_flex().items_center().gap_2().children(interval_buttons)),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .child(section_title("表示オプション"))
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(palette().base))
+                                        .border_1()
+                                        .border_color(rgb(palette().surface))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(palette().text))
+                                                .child("詳細パネルを表示（F2）"),
+                                        )
+                                        .child(action_button(
+                                            "settings-toggle-details",
+                                            if details_visible { "ON" } else { "OFF" },
+                                            if details_visible {
+                                                palette().blue
+                                            } else {
+                                                palette().surface_hi
+                                            },
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                let next = !this.dashboard.details_visible();
+                                                let _ = this
+                                                    .dashboard
+                                                    .apply(Command::SetDetailsVisible(next));
+                                                if !next
+                                                    && this.focus_region == FocusRegion::Details
+                                                {
+                                                    this.focus_region = FocusRegion::Table;
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(palette().base))
+                                        .border_1()
+                                        .border_color(rgb(palette().surface))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(palette().text))
+                                                .child("プロセスツリー表示"),
+                                        )
+                                        .child(action_button(
+                                            "settings-toggle-tree",
+                                            if tree_view { "ON" } else { "OFF" },
+                                            if tree_view {
+                                                palette().blue
+                                            } else {
+                                                palette().surface_hi
+                                            },
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                let next = !this.dashboard.tree_view();
+                                                let _ =
+                                                    this.dashboard.apply(Command::SetTreeView(next));
+                                                cx.notify();
+                                            }),
+                                        )),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .pt_1()
+                                .child(action_button(
+                                    "settings-reset",
+                                    "デフォルトに戻す",
+                                    palette().surface_hi,
+                                    true,
+                                    cx.listener(|this, _event, window, cx| {
+                                        this.focus_handle.focus(window, cx);
+                                        this.reset_settings_preview(cx);
+                                    }),
+                                ))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(action_button(
+                                            "settings-cancel",
+                                            "キャンセル",
+                                            palette().surface_hi,
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                this.cancel_settings(cx);
+                                            }),
+                                        ))
+                                        .child(action_button(
+                                            "settings-save",
+                                            "保存して閉じる",
+                                            palette().blue,
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                this.commit_settings(cx);
+                                            }),
+                                        )),
+                                ),
+                        ),
                 ),
         )
     }
@@ -2641,6 +3108,7 @@ impl Render for TaskManagerApp {
         let status = self.status_bar(&summary);
         let modal = match self.active_modal() {
             Some(ActiveModal::ConfirmKill) => self.kill_dialog(cx),
+            Some(ActiveModal::Settings) => self.settings_overlay(cx),
             Some(ActiveModal::Help) => self.help_overlay(cx),
             None => None,
         };
@@ -2887,6 +3355,7 @@ enum KeyAction {
     TogglePaused,
     ToggleDetails,
     Refresh,
+    ShowSettings,
     ShowHelp,
     ClearFilter,
     /// Tab: cycle keyboard focus forward across major regions.
@@ -2902,12 +3371,19 @@ enum KeyAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActiveModal {
     ConfirmKill,
+    Settings,
     Help,
 }
 
-fn resolve_active_modal(has_pending_kill: bool, help_open: bool) -> Option<ActiveModal> {
+fn resolve_active_modal(
+    has_pending_kill: bool,
+    settings_open: bool,
+    help_open: bool,
+) -> Option<ActiveModal> {
     if has_pending_kill {
         Some(ActiveModal::ConfirmKill)
+    } else if settings_open {
+        Some(ActiveModal::Settings)
     } else if help_open {
         Some(ActiveModal::Help)
     } else {
@@ -3007,6 +3483,7 @@ fn key_action(
     match (primary, key) {
         (true, "f") => Some(KeyAction::BeginFilter),
         (true, "k") => Some(KeyAction::RequestTerminate),
+        (true, ",") => Some(KeyAction::ShowSettings),
         (false, "up") => Some(KeyAction::SelectRelative(-1)),
         (false, "down") => Some(KeyAction::SelectRelative(1)),
         (false, "left") => Some(KeyAction::CollapseTreeNode),
@@ -3029,6 +3506,50 @@ fn key_action(
 /// A single Enter always cancels; confirming a signal requires Ctrl/Cmd+Enter or
 /// an explicit click on the confirm button. This is the safety-critical part of
 /// the dialog: an accidental Enter must never terminate a process.
+/// Safe keyboard actions available while the Settings modal is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SettingsModalAction {
+    Cancel,
+    Commit,
+}
+
+/// Resolves key presses inside the Settings modal: Esc or Ctrl/Cmd+, cancels
+/// (restoring the snapshot), and Ctrl/Cmd+Enter commits.
+fn settings_modal_action(key: &str, modifiers: Modifiers) -> Option<SettingsModalAction> {
+    if modifiers.alt || modifiers.shift || modifiers.function {
+        return None;
+    }
+    let primary = modifiers.control || modifiers.platform;
+    match (primary, key) {
+        (false, "escape") | (true, ",") => Some(SettingsModalAction::Cancel),
+        (true, "enter") => Some(SettingsModalAction::Commit),
+        _ => None,
+    }
+}
+
+/// Finalizes a settings modal commit based on the persistence outcome.
+///
+/// Returns `true` when the modal closes (save succeeded). On error, retains
+/// `snapshot` so Cancel/Esc can still roll back cleanly and records the
+/// redacted error notice for display inside the modal.
+fn finish_settings_commit(
+    snapshot: &mut Option<SettingsSnapshot>,
+    error: &mut Option<&'static str>,
+    save_result: Result<(), &'static str>,
+) -> bool {
+    match save_result {
+        Ok(()) => {
+            *snapshot = None;
+            *error = None;
+            true
+        }
+        Err(notice) => {
+            *error = Some(notice);
+            false
+        }
+    }
+}
+
 fn dialog_command(key: &str, modifiers: Modifiers) -> Option<Command> {
     match key {
         "escape" => Some(Command::CancelKill),
@@ -3045,10 +3566,11 @@ mod tests {
     // were imported here.
     use super::{
         accepts_filter_text_input, cached_redaction_env, cached_summary, cgroup_group_text,
-        dialog_command, init_native_visibility, key_action, power_summary_text, redact_text,
-        resolve_active_modal, resolve_redaction_env, responsive_layout, signal_enabled,
-        startup_window_visibility, ActiveModal, BackendInit, FocusRegion, KeyAction, SummaryCache,
-        DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
+        dialog_command, finish_settings_commit, init_native_visibility, key_action,
+        power_summary_text, redact_text, resolve_active_modal, resolve_redaction_env,
+        responsive_layout, settings_modal_action, signal_enabled, startup_window_visibility,
+        ActiveModal, BackendInit, FocusRegion, KeyAction, SettingsModalAction, SettingsSnapshot,
+        SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
         NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::Modifiers;
@@ -3764,19 +4286,124 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn active_modal_prioritizes_confirm_kill_over_help() {
-        assert_eq!(resolve_active_modal(false, false), None);
-        assert_eq!(resolve_active_modal(false, true), Some(ActiveModal::Help));
+    fn active_modal_prioritizes_confirm_kill_over_settings_and_help() {
+        assert_eq!(resolve_active_modal(false, false, false), None);
         assert_eq!(
-            resolve_active_modal(true, false),
+            resolve_active_modal(false, false, true),
+            Some(ActiveModal::Help)
+        );
+        assert_eq!(
+            resolve_active_modal(false, true, false),
+            Some(ActiveModal::Settings)
+        );
+        assert_eq!(
+            resolve_active_modal(false, true, true),
+            Some(ActiveModal::Settings)
+        );
+        assert_eq!(
+            resolve_active_modal(true, false, false),
             Some(ActiveModal::ConfirmKill)
         );
-        // Even if both flags were somehow set, ConfirmKill strictly wins so
-        // visual stacking and key routing never disagree.
+        // Even if multiple flags were somehow set, ConfirmKill strictly wins
+        // so visual stacking and key routing never disagree.
         assert_eq!(
-            resolve_active_modal(true, true),
+            resolve_active_modal(true, true, true),
             Some(ActiveModal::ConfirmKill)
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn ctrl_or_cmd_comma_opens_settings_only_outside_text_editing() {
+        assert_eq!(
+            key_action(",", ctrl(), false, false),
+            Some(KeyAction::ShowSettings)
+        );
+        assert_eq!(
+            key_action(",", cmd(), false, false),
+            Some(KeyAction::ShowSettings)
+        );
+        assert_eq!(key_action(",", plain(), false, false), None);
+        assert_eq!(key_action(",", ctrl(), true, false), None);
+        assert_eq!(key_action(",", ctrl(), false, true), None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn settings_snapshot_captures_restores_and_resets_defaults() {
+        let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+        let _ = dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
+        let _ = dashboard.apply(Command::SetDetailsVisible(false));
+        let _ = dashboard.apply(Command::SetTreeView(true));
+
+        let snapshot = SettingsSnapshot::capture(&dashboard, tm_viewmodel::Theme::Nord);
+        assert_eq!(snapshot.theme, tm_viewmodel::Theme::Nord);
+        assert_eq!(snapshot.interval, Duration::from_millis(2_000));
+        assert!(!snapshot.details_visible);
+        assert!(snapshot.tree_view);
+
+        // Preview factory defaults on the dashboard.
+        let defaults = SettingsSnapshot::defaults();
+        let default_theme = defaults.apply_to_dashboard(&mut dashboard);
+        assert_eq!(default_theme, tm_viewmodel::Theme::Dark);
+        assert_eq!(dashboard.interval(), Duration::from_millis(1_000));
+        assert!(dashboard.details_visible());
+        assert!(!dashboard.tree_view());
+
+        // Cancel restores the exact pre-modal snapshot.
+        let restored_theme = snapshot.apply_to_dashboard(&mut dashboard);
+        assert_eq!(restored_theme, tm_viewmodel::Theme::Nord);
+        assert_eq!(dashboard.interval(), Duration::from_millis(2_000));
+        assert!(!dashboard.details_visible());
+        assert!(dashboard.tree_view());
+    }
+
+    #[::core::prelude::v1::test]
+    fn finish_settings_commit_preserves_snapshot_on_save_error() {
+        let original = SettingsSnapshot::defaults();
+        let mut snapshot = Some(original);
+        let mut error = None;
+
+        // Failed save keeps modal open (snapshot intact) and sets redacted notice.
+        let closed = finish_settings_commit(
+            &mut snapshot,
+            &mut error,
+            Err(crate::settings::NOTICE_SAVE_FAILED),
+        );
+        assert!(!closed);
+        assert_eq!(snapshot, Some(original));
+        assert_eq!(error, Some(crate::settings::NOTICE_SAVE_FAILED));
+
+        // Subsequent successful save closes modal and clears error.
+        let closed = finish_settings_commit(&mut snapshot, &mut error, Ok(()));
+        assert!(closed);
+        assert_eq!(snapshot, None);
+        assert_eq!(error, None);
+    }
+
+    #[::core::prelude::v1::test]
+    fn settings_modal_action_handles_cancel_and_commit_safely() {
+        assert_eq!(
+            settings_modal_action("escape", plain()),
+            Some(SettingsModalAction::Cancel)
+        );
+        assert_eq!(
+            settings_modal_action(",", ctrl()),
+            Some(SettingsModalAction::Cancel)
+        );
+        assert_eq!(
+            settings_modal_action(",", cmd()),
+            Some(SettingsModalAction::Cancel)
+        );
+        assert_eq!(
+            settings_modal_action("enter", ctrl()),
+            Some(SettingsModalAction::Commit)
+        );
+        assert_eq!(
+            settings_modal_action("enter", cmd()),
+            Some(SettingsModalAction::Commit)
+        );
+        // Plain Enter and unrelated keys never silently commit.
+        assert_eq!(settings_modal_action("enter", plain()), None);
+        assert_eq!(settings_modal_action("tab", plain()), None);
     }
 
     #[::core::prelude::v1::test]
@@ -3814,6 +4441,14 @@ mod tests {
     fn filter_text_input_is_blocked_while_any_modal_is_active() {
         assert!(!accepts_filter_text_input(false, None));
         assert!(accepts_filter_text_input(true, None));
+        assert!(!accepts_filter_text_input(
+            true,
+            Some(ActiveModal::Settings)
+        ));
+        assert!(!accepts_filter_text_input(
+            false,
+            Some(ActiveModal::Settings)
+        ));
         assert!(!accepts_filter_text_input(true, Some(ActiveModal::Help)));
         assert!(!accepts_filter_text_input(
             true,
