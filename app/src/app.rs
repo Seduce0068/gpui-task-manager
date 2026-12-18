@@ -942,19 +942,12 @@ impl TaskManagerApp {
                     ))
                     .child(action_button(
                         "toggle-theme",
-                        if crate::theme::theme() == tm_viewmodel::Theme::Dark {
-                            "ライト"
-                        } else {
-                            "ダーク"
-                        },
+                        crate::theme::theme().next().label(),
                         palette().surface_hi,
                         true,
                         cx.listener(|this, _event, window, cx| {
                             this.focus_handle.focus(window, cx);
-                            let new_theme = match crate::theme::theme() {
-                                tm_viewmodel::Theme::Dark => tm_viewmodel::Theme::Light,
-                                tm_viewmodel::Theme::Light => tm_viewmodel::Theme::Dark,
-                            };
+                            let new_theme = crate::theme::theme().next();
                             crate::theme::set_theme(new_theme);
                             this.save_settings();
                             cx.notify();

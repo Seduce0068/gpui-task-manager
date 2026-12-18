@@ -13,13 +13,77 @@ use tm_core::SortSpec;
 use crate::{MAX_REFRESH_INTERVAL, MIN_REFRESH_INTERVAL};
 
 /// Available colour themes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum Theme {
     /// Dark theme (Catppuccin Mocha).
     #[default]
     Dark,
-    /// Light theme (Catppuccin Latte).
+    /// High-contrast light theme (cool-grey canvas with white cards).
     Light,
+    /// Warm paper light theme (ivory canvas with soft warm-white cards).
+    WarmLight,
+    /// Arctic blue-grey dark theme inspired by Nord.
+    Nord,
+    /// High-contrast dark theme targeting WCAG AAA legibility.
+    HighContrastDark,
+    /// High-contrast light theme targeting WCAG AAA legibility.
+    HighContrastLight,
+}
+
+impl Theme {
+    /// All supported themes in UI display / cycling order.
+    pub const ALL: [Theme; 6] = [
+        Theme::Dark,
+        Theme::Light,
+        Theme::WarmLight,
+        Theme::Nord,
+        Theme::HighContrastDark,
+        Theme::HighContrastLight,
+    ];
+
+    /// Short Japanese display label used on theme buttons and selectors.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Theme::Dark => "ダーク",
+            Theme::Light => "ライト",
+            Theme::WarmLight => "ウォームライト",
+            Theme::Nord => "Nord",
+            Theme::HighContrastDark => "ハイコントラスト(暗)",
+            Theme::HighContrastLight => "ハイコントラスト(明)",
+        }
+    }
+
+    /// Stable lowercase ASCII slug used in DOM proof strings and diagnostics.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+            Theme::WarmLight => "warm-light",
+            Theme::Nord => "nord",
+            Theme::HighContrastDark => "high-contrast-dark",
+            Theme::HighContrastLight => "high-contrast-light",
+        }
+    }
+
+    /// Next theme in [`Theme::ALL`] order, wrapping around to [`Theme::Dark`].
+    pub const fn next(self) -> Self {
+        match self {
+            Theme::Dark => Theme::Light,
+            Theme::Light => Theme::WarmLight,
+            Theme::WarmLight => Theme::Nord,
+            Theme::Nord => Theme::HighContrastDark,
+            Theme::HighContrastDark => Theme::HighContrastLight,
+            Theme::HighContrastLight => Theme::Dark,
+        }
+    }
+
+    /// Returns `true` when the theme uses a light background surface.
+    pub const fn is_light(self) -> bool {
+        matches!(
+            self,
+            Theme::Light | Theme::WarmLight | Theme::HighContrastLight
+        )
+    }
 }
 
 /// Current settings schema version.
@@ -69,6 +133,8 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use tm_core::{SortDirection, SortKey};
 
@@ -126,6 +192,47 @@ mod tests {
         assert!(json.contains("\"tree_view\":true"), "{json}");
         let restored: Settings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored, settings);
+    }
+
+    #[test]
+    fn theme_presets_round_trip_cycle_and_have_unique_metadata() {
+        let mut slugs = HashSet::new();
+        let mut labels = HashSet::new();
+        let mut cursor = Theme::Dark;
+
+        for expected in Theme::ALL {
+            assert_eq!(cursor, expected);
+            assert!(!expected.label().is_empty());
+            assert!(
+                slugs.insert(expected.slug()),
+                "duplicate slug: {}",
+                expected.slug()
+            );
+            assert!(
+                labels.insert(expected.label()),
+                "duplicate label: {}",
+                expected.label()
+            );
+
+            let settings = Settings {
+                theme: expected,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize theme");
+            let restored: Settings = serde_json::from_str(&json).expect("deserialize theme");
+            assert_eq!(restored.theme, expected);
+
+            cursor = cursor.next();
+        }
+
+        // Full cycle returns to Dark.
+        assert_eq!(cursor, Theme::Dark);
+        assert!(!Theme::Dark.is_light());
+        assert!(!Theme::Nord.is_light());
+        assert!(!Theme::HighContrastDark.is_light());
+        assert!(Theme::Light.is_light());
+        assert!(Theme::WarmLight.is_light());
+        assert!(Theme::HighContrastLight.is_light());
     }
 
     #[test]
