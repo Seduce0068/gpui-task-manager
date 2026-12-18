@@ -740,7 +740,11 @@ impl NativeProbe {
                     .map(|disk| {
                         let total = disk.total_space();
                         let (available, used) = disk_usage_values(total, disk.available_space());
-                        let dev_key = disk_device_key(&disk.name().to_string_lossy());
+                        let dev_key = if rates.is_empty() {
+                            None
+                        } else {
+                            disk_device_key(&disk.name().to_string_lossy())
+                        };
                         let (read_bytes_per_sec, written_bytes_per_sec) = dev_key
                             .as_deref()
                             .and_then(|key| rates.get(key).copied())
@@ -755,6 +759,7 @@ impl NativeProbe {
                             used_bytes: used,
                             read_bytes_per_sec,
                             written_bytes_per_sec,
+                            device_name: dev_key,
                         }
                     })
                     .collect::<Vec<_>>()
@@ -2193,6 +2198,7 @@ mod tests {
             used_bytes: total_bytes - total_bytes / 2,
             read_bytes_per_sec: 0,
             written_bytes_per_sec: 0,
+            device_name: None,
         };
         // Mirrors the development host: /boot/efi is tiny and would otherwise
         // sort first (before /mnt/timeshift) and hide the large data volume.
@@ -2215,6 +2221,7 @@ mod tests {
             used_bytes: 512,
             read_bytes_per_sec: 0,
             written_bytes_per_sec: 0,
+            device_name: None,
         };
         let mut disks = vec![disk("/z"), disk("/a"), disk("/m")];
         sort_disks_for_display(&mut disks);
