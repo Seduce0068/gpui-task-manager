@@ -1,0 +1,650 @@
+//! Linux XDG `.desktop` / freedesktop icon resolver with a bounded LRU cache.
+//!
+//! Resolves a running process's executable name and command line against
+//! standard `.desktop` entries (`Exec=`, `StartupWMClass=`, `Icon=`,
+//! `Categories=`) and maps each process to either a local icon asset path or a
+//! deterministic [`AppIconCategory`] glyph fallback. No external crates or
+//! `unsafe` code are required.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+/// Maximum number of entries kept in [`AppIconCache`].
+pub const MAX_ICON_CACHE_ENTRIES: usize = 256;
+/// Maximum number of `.desktop` files indexed per startup scan.
+const MAX_DESKTOP_FILES: usize = 1024;
+/// Maximum size of a single `.desktop` file read into memory (64 KiB).
+const MAX_DESKTOP_BYTES: u64 = 64 * 1024;
+
+/// High-level application category used for badge tinting and glyph fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AppIconCategory {
+    /// Web browsers (Firefox, Chrome, Chromium, etc.).
+    Browser,
+    /// Terminal emulators and shells.
+    Terminal,
+    /// Code editors and IDEs.
+    Editor,
+    /// Messaging and collaboration apps.
+    Chat,
+    /// Audio, video, and graphics tools.
+    Media,
+    /// Desktop environment and core OS components.
+    System,
+    /// Background daemons and network/database services.
+    Service,
+    /// Uncategorized applications.
+    Generic,
+}
+
+impl AppIconCategory {
+    /// Short single-character or compact glyph displayed inside the icon badge.
+    pub const fn glyph(self) -> &'static str {
+        match self {
+            Self::Browser => "◎",
+            Self::Terminal => ">_",
+            Self::Editor => "{}",
+            Self::Chat => "◆",
+            Self::Media => "♪",
+            Self::System => "⚙",
+            Self::Service => "≡",
+            Self::Generic => "•",
+        }
+    }
+
+    /// Accessible Japanese label describing this process category.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Browser => "ブラウザー",
+            Self::Terminal => "ターミナル",
+            Self::Editor => "エディター",
+            Self::Chat => "チャット",
+            Self::Media => "メディア",
+            Self::System => "システム",
+            Self::Service => "サービス",
+            Self::Generic => "アプリ",
+        }
+    }
+}
+
+/// Resolution outcome for a process icon lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAppIcon {
+    /// Resolved application category (always present for fallback rendering).
+    pub category: AppIconCategory,
+    /// Freedesktop `Icon=` name from a matched `.desktop` file, if any.
+    pub icon_name: Option<String>,
+    /// Verified local `.svg` or `.png` file path on disk, if resolved.
+    pub icon_path: Option<PathBuf>,
+}
+
+/// Parsed fields extracted from a single `[Desktop Entry]` section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DesktopEntry {
+    exec_bin: Option<String>,
+    wm_class: Option<String>,
+    icon: Option<String>,
+    categories: Vec<String>,
+}
+
+/// Indexed map of XDG `.desktop` entries keyed by lowercase executable basename
+/// and `StartupWMClass`.
+#[derive(Clone, Debug, Default)]
+pub struct DesktopIconIndex {
+    by_key: HashMap<String, DesktopEntry>,
+    icon_roots: Vec<PathBuf>,
+}
+
+impl DesktopIconIndex {
+    /// Builds an index from standard XDG directories on the current host.
+    pub fn from_system_env() -> Self {
+        let app_dirs = xdg_application_dirs();
+        let icon_roots = xdg_icon_dirs();
+        Self::from_dirs(&app_dirs, icon_roots)
+    }
+
+    /// Builds an index from explicit application and icon directories.
+    pub fn from_dirs(app_dirs: &[PathBuf], icon_roots: Vec<PathBuf>) -> Self {
+        let mut by_key = HashMap::new();
+        let mut scanned = 0usize;
+
+        for dir in app_dirs {
+            if scanned >= MAX_DESKTOP_FILES {
+                break;
+            }
+            let Ok(read_dir) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in read_dir.flatten() {
+                if scanned >= MAX_DESKTOP_FILES {
+                    break;
+                }
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
+                    continue;
+                }
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if !meta.file_type().is_file() || meta.len() > MAX_DESKTOP_BYTES {
+                    continue;
+                }
+                let Ok(content) = fs::read_to_string(&path) else {
+                    continue;
+                };
+                scanned += 1;
+                let Some(parsed) = parse_desktop_entry(&content) else {
+                    continue;
+                };
+                if let Some(ref bin) = parsed.exec_bin {
+                    by_key.entry(bin.clone()).or_insert_with(|| parsed.clone());
+                }
+                if let Some(ref wm) = parsed.wm_class {
+                    by_key.entry(wm.clone()).or_insert_with(|| parsed.clone());
+                }
+            }
+        }
+
+        Self { by_key, icon_roots }
+    }
+
+    /// Resolves a process name and command line against indexed `.desktop`
+    /// entries and category heuristics.
+    pub fn resolve(&self, name: &str, command: &str) -> ResolvedAppIcon {
+        let name_key = normalize_exec_basename(name);
+        let cmd_key = extract_exec_basename(command);
+
+        let matched = name_key
+            .as_deref()
+            .and_then(|k| self.by_key.get(k))
+            .or_else(|| cmd_key.as_deref().and_then(|k| self.by_key.get(k)));
+
+        let icon_name = matched.and_then(|entry| entry.icon.clone());
+        let icon_path = icon_name
+            .as_deref()
+            .and_then(|icon| resolve_icon_path(icon, &self.icon_roots));
+        let desktop_cats = matched
+            .map(|entry| entry.categories.as_slice())
+            .unwrap_or(&[]);
+        let category = classify_category(name, command, desktop_cats);
+
+        ResolvedAppIcon {
+            category,
+            icon_name,
+            icon_path,
+        }
+    }
+}
+
+/// Bounded LRU cache of resolved process icons.
+#[derive(Clone, Debug)]
+pub struct AppIconCache {
+    index: DesktopIconIndex,
+    entries: HashMap<String, (u64, ResolvedAppIcon)>,
+    clock: u64,
+    capacity: usize,
+}
+
+impl AppIconCache {
+    /// Creates a cache backed by the host's XDG `.desktop` index.
+    pub fn from_system_env() -> Self {
+        Self::new(DesktopIconIndex::from_system_env(), MAX_ICON_CACHE_ENTRIES)
+    }
+
+    /// Creates a cache with an explicit index and positive capacity.
+    pub fn new(index: DesktopIconIndex, capacity: usize) -> Self {
+        Self {
+            index,
+            entries: HashMap::new(),
+            clock: 0,
+            capacity: capacity.max(1),
+        }
+    }
+
+    /// Looks up (or resolves and caches) the icon for `(name, command)`.
+    pub fn lookup(&mut self, name: &str, command: &str) -> ResolvedAppIcon {
+        let key = format!("{name}\0{command}");
+        self.clock = self.clock.saturating_add(1);
+        let stamp = self.clock;
+        if let Some((last_used, icon)) = self.entries.get_mut(&key) {
+            *last_used = stamp;
+            return icon.clone();
+        }
+        if self.entries.len() >= self.capacity {
+            self.evict_lru();
+        }
+        let resolved = self.index.resolve(name, command);
+        self.entries.insert(key, (stamp, resolved.clone()));
+        resolved
+    }
+
+    fn evict_lru(&mut self) {
+        let oldest = self
+            .entries
+            .iter()
+            .min_by_key(|(_, (stamp, _))| *stamp)
+            .map(|(k, _)| k.clone());
+        if let Some(key) = oldest {
+            self.entries.remove(&key);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Parses the `[Desktop Entry]` group of a `.desktop` file.
+fn parse_desktop_entry(content: &str) -> Option<DesktopEntry> {
+    let mut in_entry = false;
+    let mut exec_bin = None;
+    let mut wm_class = None;
+    let mut icon = None;
+    let mut categories = Vec::new();
+    let mut no_display = false;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        match key {
+            "Exec" => exec_bin = extract_exec_basename(value),
+            "StartupWMClass" => {
+                if !value.is_empty() {
+                    wm_class = Some(value.to_ascii_lowercase());
+                }
+            }
+            "Icon" => {
+                if is_safe_icon_name(value) {
+                    icon = Some(value.to_string());
+                }
+            }
+            "Categories" => {
+                categories = value
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_lowercase)
+                    .collect();
+            }
+            "NoDisplay" => {
+                no_display = value.eq_ignore_ascii_case("true");
+            }
+            _ => {}
+        }
+    }
+
+    if no_display && wm_class.is_none() {
+        return None;
+    }
+    if exec_bin.is_none() && wm_class.is_none() {
+        return None;
+    }
+    Some(DesktopEntry {
+        exec_bin,
+        wm_class,
+        icon,
+        categories,
+    })
+}
+
+/// Extracts and lowercases the executable basename from an `Exec=` or command
+/// line string, skipping `env` wrappers and stripping quotes / field codes.
+pub fn extract_exec_basename(command: &str) -> Option<String> {
+    for token in command.split_whitespace() {
+        let cleaned = token.trim_matches(|c| c == '"' || c == '\'');
+        if cleaned.is_empty() || cleaned.starts_with('%') || cleaned == "env" {
+            continue;
+        }
+        if cleaned.contains('=') && !cleaned.starts_with('/') {
+            continue;
+        }
+        return normalize_exec_basename(cleaned);
+    }
+    None
+}
+
+fn normalize_exec_basename(token: &str) -> Option<String> {
+    let trimmed = token.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if base.is_empty() {
+        return None;
+    }
+    Some(base.to_ascii_lowercase())
+}
+
+fn is_safe_icon_name(value: &str) -> bool {
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return false;
+    }
+    !Path::new(value)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+}
+
+fn resolve_icon_path(icon: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    if !is_safe_icon_name(icon) {
+        return None;
+    }
+    let candidate = Path::new(icon);
+    if candidate.is_absolute() {
+        return validate_icon_file(candidate);
+    }
+    const EXTENSIONS: [&str; 2] = ["svg", "png"];
+    const THEMES: [&str; 4] = ["hicolor", "breeze", "Adwaita", "Papirus"];
+    const SIZES: [&str; 5] = [
+        "scalable/apps",
+        "48x48/apps",
+        "32x32/apps",
+        "24x24/apps",
+        "64x64/apps",
+    ];
+
+    for root in roots {
+        // Direct pixmaps / flat root lookup
+        for ext in EXTENSIONS {
+            let direct = root.join(format!("{icon}.{ext}"));
+            if let Some(found) = validate_icon_file(&direct) {
+                return Some(found);
+            }
+        }
+        // Standard freedesktop theme hierarchy
+        for theme in THEMES {
+            for size in SIZES {
+                for ext in EXTENSIONS {
+                    let path = root.join(theme).join(size).join(format!("{icon}.{ext}"));
+                    if let Some(found) = validate_icon_file(&path) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn validate_icon_file(path: &Path) -> Option<PathBuf> {
+    let ext = path.extension()?.to_str()?;
+    if !matches!(ext, "svg" | "png") {
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    if meta.is_file() {
+        Some(path.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Classifies a process into a deterministic [`AppIconCategory`] using
+/// desktop entry categories first, then name/command heuristics.
+pub fn classify_category(
+    name: &str,
+    command: &str,
+    desktop_categories: &[String],
+) -> AppIconCategory {
+    let mut saw_system = false;
+    for cat in desktop_categories {
+        match cat.as_str() {
+            "webbrowser" => return AppIconCategory::Browser,
+            "terminalemulator" => return AppIconCategory::Terminal,
+            "ide" | "texteditor" | "development" => return AppIconCategory::Editor,
+            "instantmessaging" | "chat" | "email" => return AppIconCategory::Chat,
+            "audio" | "video" | "audiovideo" | "graphics" => return AppIconCategory::Media,
+            "system" | "settings" => saw_system = true,
+            _ => {}
+        }
+    }
+    if saw_system {
+        return AppIconCategory::System;
+    }
+
+    let name_l = name.to_ascii_lowercase();
+    let cmd_l = command.to_ascii_lowercase();
+    let matches_any = |needles: &[&str]| {
+        needles
+            .iter()
+            .any(|needle| name_l.contains(needle) || cmd_l.contains(needle))
+    };
+
+    if matches_any(&["firefox", "chrome", "chromium", "brave", "vivaldi", "edge"]) {
+        AppIconCategory::Browser
+    } else if matches_any(&[
+        "konsole",
+        "alacritty",
+        "kitty",
+        "wezterm",
+        "gnome-terminal",
+        "xterm",
+        "bash",
+        "zsh",
+        "fish",
+        "tmux",
+    ]) {
+        AppIconCategory::Terminal
+    } else if matches_any(&[
+        "code",
+        "vscode",
+        "nvim",
+        "neovim",
+        "vim",
+        "emacs",
+        "zed",
+        "rust-analyzer",
+        "cargo",
+        "rustc",
+    ]) {
+        AppIconCategory::Editor
+    } else if matches_any(&[
+        "slack",
+        "discord",
+        "signal",
+        "telegram",
+        "thunderbird",
+        "teams",
+    ]) {
+        AppIconCategory::Chat
+    } else if matches_any(&[
+        "vlc",
+        "mpv",
+        "spotify",
+        "pipewire",
+        "pulseaudio",
+        "obs",
+        "gimp",
+    ]) {
+        AppIconCategory::Media
+    } else if matches_any(&[
+        "systemd",
+        "kwin",
+        "plasmashell",
+        "gnome-shell",
+        "xorg",
+        "wayland",
+        "dbus",
+    ]) {
+        AppIconCategory::System
+    } else if name_l.ends_with('d')
+        || matches_any(&["postgres", "redis", "nginx", "docker", "containerd", "sshd"])
+    {
+        AppIconCategory::Service
+    } else {
+        AppIconCategory::Generic
+    }
+}
+
+fn xdg_application_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(data_home) = std::env::var("XDG_DATA_HOME") {
+        let p = PathBuf::from(data_home);
+        if p.is_absolute() {
+            dirs.push(p.join("applications"));
+        }
+    } else if let Ok(home) = std::env::var("HOME") {
+        let p = PathBuf::from(home);
+        if p.is_absolute() {
+            dirs.push(p.join(".local/share/applications"));
+        }
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+    for root in data_dirs.split(':') {
+        let p = PathBuf::from(root);
+        if p.is_absolute() {
+            dirs.push(p.join("applications"));
+        }
+    }
+    dirs
+}
+
+fn xdg_icon_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(data_home) = std::env::var("XDG_DATA_HOME") {
+        let p = PathBuf::from(data_home);
+        if p.is_absolute() {
+            dirs.push(p.join("icons"));
+        }
+    } else if let Ok(home) = std::env::var("HOME") {
+        let p = PathBuf::from(home);
+        if p.is_absolute() {
+            dirs.push(p.join(".local/share/icons"));
+        }
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS")
+        .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
+    for root in data_dirs.split(':') {
+        let p = PathBuf::from(root);
+        if p.is_absolute() {
+            dirs.push(p.join("icons"));
+            dirs.push(p.join("pixmaps"));
+        }
+    }
+    dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("tm-app-icons-{label}-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn parse_desktop_entry_extracts_exec_wm_class_icon_and_categories() {
+        let raw = r#"
+[Desktop Entry]
+Name=Firefox
+Exec=env MOZ_ENABLE_WAYLAND=1 /usr/lib/firefox/firefox %u
+StartupWMClass=firefox-esr
+Icon=firefox
+Categories=Network;WebBrowser;
+"#;
+        let entry = parse_desktop_entry(raw).expect("valid desktop entry");
+        assert_eq!(entry.exec_bin.as_deref(), Some("firefox"));
+        assert_eq!(entry.wm_class.as_deref(), Some("firefox-esr"));
+        assert_eq!(entry.icon.as_deref(), Some("firefox"));
+        assert_eq!(entry.categories, vec!["network", "webbrowser"]);
+    }
+
+    #[test]
+    fn parse_desktop_entry_rejects_parent_traversal_icon_names() {
+        let raw = r#"
+[Desktop Entry]
+Exec=/usr/bin/badapp
+Icon=../../etc/passwd
+"#;
+        let entry = parse_desktop_entry(raw).expect("entry parses");
+        assert_eq!(entry.icon, None);
+    }
+
+    #[test]
+    fn index_resolves_freedesktop_icon_path_and_category() {
+        let base = unique_temp_dir("resolve");
+        let apps = base.join("applications");
+        let icons = base.join("icons");
+        let icon_dir = icons.join("hicolor/scalable/apps");
+        fs::create_dir_all(&apps).expect("apps");
+        fs::create_dir_all(&icon_dir).expect("icon_dir");
+
+        fs::write(
+            apps.join("myterm.desktop"),
+            "[Desktop Entry]\nExec=/usr/bin/myterm %F\nIcon=myterm\nCategories=System;TerminalEmulator;\n",
+        )
+        .expect("write desktop");
+        let expected_icon = icon_dir.join("myterm.svg");
+        fs::write(&expected_icon, "<svg/>").expect("write icon");
+
+        let index = DesktopIconIndex::from_dirs(&[apps], vec![icons]);
+        let resolved = index.resolve("myterm", "/usr/bin/myterm --tab");
+        assert_eq!(resolved.category, AppIconCategory::Terminal);
+        assert_eq!(resolved.icon_name.as_deref(), Some("myterm"));
+        assert_eq!(resolved.icon_path.as_deref(), Some(expected_icon.as_path()));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cache_evicts_least_recently_used_entry() {
+        let mut cache = AppIconCache::new(DesktopIconIndex::default(), 2);
+        let _ = cache.lookup("alpha", "/bin/alpha");
+        let _ = cache.lookup("beta", "/bin/beta");
+        // Touch alpha so beta becomes LRU.
+        let _ = cache.lookup("alpha", "/bin/alpha");
+        let _ = cache.lookup("gamma", "/bin/gamma");
+
+        assert_eq!(cache.len(), 2);
+        assert!(cache.entries.contains_key("alpha\0/bin/alpha"));
+        assert!(cache.entries.contains_key("gamma\0/bin/gamma"));
+        assert!(!cache.entries.contains_key("beta\0/bin/beta"));
+    }
+
+    #[test]
+    fn category_fallback_classifies_common_processes() {
+        assert_eq!(
+            classify_category("firefox", "/usr/lib/firefox/firefox", &[]),
+            AppIconCategory::Browser
+        );
+        assert_eq!(
+            classify_category("alacritty", "/usr/bin/alacritty", &[]),
+            AppIconCategory::Terminal
+        );
+        assert_eq!(
+            classify_category("nvim", "nvim Cargo.toml", &[]),
+            AppIconCategory::Editor
+        );
+        assert_eq!(
+            classify_category("sshd", "/usr/sbin/sshd -D", &[]),
+            AppIconCategory::Service
+        );
+        assert_eq!(
+            classify_category("customtool", "/opt/customtool", &[]),
+            AppIconCategory::Generic
+        );
+    }
+}

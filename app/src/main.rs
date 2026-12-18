@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod app_icons;
 mod private_dir;
 mod settings;
 mod theme;
