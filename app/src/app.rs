@@ -3335,7 +3335,7 @@ impl TaskManagerApp {
                                             div()
                                                 .text_xs()
                                                 .text_color(rgb(palette().text))
-                                                .child("アプリアイコンを表示"),
+                                                .child("アプリアイコンを表示 (セッション内)"),
                                         )
                                         .child(action_button(
                                             "settings-toggle-app-icons",

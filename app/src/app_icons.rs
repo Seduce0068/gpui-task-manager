@@ -7,13 +7,16 @@
 //! `unsafe` code are required.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 /// Maximum number of entries kept in [`AppIconCache`].
 pub const MAX_ICON_CACHE_ENTRIES: usize = 256;
 /// Maximum number of `.desktop` files indexed per startup scan.
 const MAX_DESKTOP_FILES: usize = 1024;
+/// Maximum total directory entries visited per startup scan.
+const MAX_DIR_ENTRIES: usize = 4096;
 /// Maximum size of a single `.desktop` file read into memory (64 KiB).
 const MAX_DESKTOP_BYTES: u64 = 64 * 1024;
 
@@ -108,18 +111,20 @@ impl DesktopIconIndex {
     pub fn from_dirs(app_dirs: &[PathBuf], icon_roots: Vec<PathBuf>) -> Self {
         let mut by_key = HashMap::new();
         let mut scanned = 0usize;
+        let mut visited = 0usize;
 
         for dir in app_dirs {
-            if scanned >= MAX_DESKTOP_FILES {
+            if scanned >= MAX_DESKTOP_FILES || visited >= MAX_DIR_ENTRIES {
                 break;
             }
             let Ok(read_dir) = fs::read_dir(dir) else {
                 continue;
             };
             for entry in read_dir.flatten() {
-                if scanned >= MAX_DESKTOP_FILES {
+                if scanned >= MAX_DESKTOP_FILES || visited >= MAX_DIR_ENTRIES {
                     break;
                 }
+                visited += 1;
                 let path = entry.path();
                 if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
                     continue;
@@ -130,7 +135,7 @@ impl DesktopIconIndex {
                 if !meta.file_type().is_file() || meta.len() > MAX_DESKTOP_BYTES {
                     continue;
                 }
-                let Ok(content) = fs::read_to_string(&path) else {
+                let Some(content) = read_desktop_bounded(&path) else {
                     continue;
                 };
                 scanned += 1;
@@ -491,18 +496,40 @@ pub fn classify_category(
     }
 }
 
-fn xdg_application_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+fn read_desktop_bounded(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_DESKTOP_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_DESKTOP_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn xdg_data_home() -> Option<PathBuf> {
     if let Ok(data_home) = std::env::var("XDG_DATA_HOME") {
         let p = PathBuf::from(data_home);
         if p.is_absolute() {
-            dirs.push(p.join("applications"));
+            return Some(p);
         }
-    } else if let Ok(home) = std::env::var("HOME") {
-        let p = PathBuf::from(home);
-        if p.is_absolute() {
-            dirs.push(p.join(".local/share/applications"));
-        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join(".local/share"))
+}
+
+fn xdg_application_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(data_home) = xdg_data_home() {
+        dirs.push(data_home.join("applications"));
     }
     let data_dirs = std::env::var("XDG_DATA_DIRS")
         .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
@@ -517,16 +544,8 @@ fn xdg_application_dirs() -> Vec<PathBuf> {
 
 fn xdg_icon_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(data_home) = std::env::var("XDG_DATA_HOME") {
-        let p = PathBuf::from(data_home);
-        if p.is_absolute() {
-            dirs.push(p.join("icons"));
-        }
-    } else if let Ok(home) = std::env::var("HOME") {
-        let p = PathBuf::from(home);
-        if p.is_absolute() {
-            dirs.push(p.join(".local/share/icons"));
-        }
+    if let Some(data_home) = xdg_data_home() {
+        dirs.push(data_home.join("icons"));
     }
     let data_dirs = std::env::var("XDG_DATA_DIRS")
         .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_string());
