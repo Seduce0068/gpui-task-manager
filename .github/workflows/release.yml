@@ -34,7 +34,7 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libxcb1-dev libx11-xcb-dev
       - name: Build release binary
-        run: cargo build --release -p gpui-task-manager-app --locked
+        run: cargo build --release -p gpui-task-manager --locked
       - name: Package release asset and SHA256SUMS
         run: |
           mkdir -p dist
