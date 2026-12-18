@@ -154,6 +154,9 @@ pub fn redact_snapshot(snapshot: &mut SystemSnapshot, ids: &RedactionIdentifiers
     // on their private copy instead.
     for disk in &mut snapshot.disks {
         disk.mount_point = redact_text(&disk.mount_point, ids);
+        if let Some(device_name) = &mut disk.device_name {
+            *device_name = redact_text(device_name, ids);
+        }
     }
     // Sensor labels are display text only (no classification reads them), and
     // can embed a host-specific identifier, so they are masked here together

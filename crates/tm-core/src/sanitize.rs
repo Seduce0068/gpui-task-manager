@@ -37,6 +37,7 @@ pub fn sanitize_snapshot(snapshot: &mut SystemSnapshot) {
     }
     for disk in &mut snapshot.disks {
         disk.mount_point = sanitize_display(&disk.mount_point, MAX_NAME_CHARS);
+        text(&mut disk.device_name);
     }
     for component in &mut snapshot.components {
         component.label = sanitize_display(&component.label, MAX_NAME_CHARS);
