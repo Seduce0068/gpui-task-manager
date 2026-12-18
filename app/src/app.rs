@@ -202,8 +202,6 @@ struct SettingsSnapshot {
     tree_view: bool,
     show_app_icons: bool,
     group_by_type: bool,
-    update_status: UpdateStatus,
-    group_by_type: bool,
 }
 
 impl SettingsSnapshot {
@@ -215,8 +213,6 @@ impl SettingsSnapshot {
             details_visible: defaults.details_visible,
             tree_view: defaults.tree_view,
             show_app_icons: true,
-            group_by_type: true,
-            update_status: UpdateStatus::Idle,
             group_by_type: true,
         }
     }
@@ -276,6 +272,8 @@ pub struct TaskManagerApp {
     context_menu: Option<ContextMenuState>,
     app_icon_cache: AppIconCache,
     show_app_icons: bool,
+    group_by_type: bool,
+    update_status: UpdateStatus,
     focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -383,6 +381,8 @@ impl TaskManagerApp {
             context_menu: None,
             app_icon_cache: AppIconCache::from_system_env(),
             show_app_icons: true,
+            group_by_type: true,
+            update_status: UpdateStatus::Idle,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
