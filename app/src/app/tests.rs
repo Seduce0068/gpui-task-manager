@@ -1138,7 +1138,7 @@ fn collect_table_totals_ignores_tree_collapse_when_unfiltered() {
         ..SystemSnapshot::default()
     };
 
-    let mut dashboard = Dashboard::new(PlatformInfo::demo());
+    let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
     dashboard.ingest(snap);
     let mut icon_cache = crate::app_icons::AppIconCache::new(
         crate::app_icons::DesktopIconIndex::default(),
