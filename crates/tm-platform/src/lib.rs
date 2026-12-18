@@ -317,7 +317,7 @@ pub struct NativeProbe {
     previous_cpu_ms: HashMap<ProcessKey, u64>,
     /// Accumulated 512-byte sectors `(read, written)` per block device name at
     /// the previous sample (populated from `/proc/diskstats` on Linux).
-    previous_disk_sectors: HashMap<String, (u64, u64)>,
+    previous_disk_sectors: DiskSectorMap,
     /// When the previous sample was taken, used to turn CPU-time deltas into
     /// percentages.
     last_sample_at: Option<Instant>,
@@ -431,11 +431,11 @@ impl NativeProbe {
             .map(|millis| u64::try_from(millis).unwrap_or(u64::MAX))
             .unwrap_or(0);
         self.refresh(now);
-        let (snapshot, next_cpu_ms, next_disk_sectors) = self.build_snapshot(elapsed_ms);
-        self.previous_cpu_ms = next_cpu_ms;
-        self.previous_disk_sectors = next_disk_sectors;
+        let built = self.build_snapshot(elapsed_ms);
+        self.previous_cpu_ms = built.next_cpu_ms;
+        self.previous_disk_sectors = built.next_disk_sectors;
         self.last_sample_at = Some(now);
-        Ok(snapshot)
+        Ok(built.snapshot)
     }
 
     /// Refreshes every data source held by the probe.
@@ -522,14 +522,7 @@ impl NativeProbe {
 
     /// Builds the domain snapshot and the CPU-time bookkeeping for the next
     /// sample.
-    fn build_snapshot(
-        &self,
-        elapsed_ms: u64,
-    ) -> (
-        SystemSnapshot,
-        HashMap<ProcessKey, u64>,
-        HashMap<String, (u64, u64)>,
-    ) {
+    fn build_snapshot(&self, elapsed_ms: u64) -> BuiltSnapshot {
         let (processes, next_cpu_ms) = self.process_snapshots(elapsed_ms);
         let (disks, next_disk_sectors) = self.disk_snapshots(elapsed_ms);
         let power = self
@@ -560,7 +553,11 @@ impl NativeProbe {
             cgroups,
             self_pid: Some(std::process::id()),
         };
-        (snapshot, next_cpu_ms, next_disk_sectors)
+        BuiltSnapshot {
+            snapshot,
+            next_cpu_ms,
+            next_disk_sectors,
+        }
     }
 
     fn component_snapshots(&self) -> Vec<ComponentSnapshot> {
@@ -729,10 +726,7 @@ impl NativeProbe {
         NetworkSnapshot { interfaces }
     }
 
-    fn disk_snapshots(
-        &self,
-        elapsed_ms: u64,
-    ) -> (Vec<DiskUsageSnapshot>, HashMap<String, (u64, u64)>) {
+    fn disk_snapshots(&self, elapsed_ms: u64) -> (Vec<DiskUsageSnapshot>, DiskSectorMap) {
         let current_sectors = platform_disk_sectors();
         let rates =
             compute_disk_io_rates(&self.previous_disk_sectors, &current_sectors, elapsed_ms);
@@ -995,6 +989,14 @@ fn proc_cgroup_path(raw: &str) -> &str {
 /// `checked_sub` makes an anomalous `available > total` reading explicit:
 /// the filesystem is then reported as entirely free (`total`, `0`) rather
 /// than silently saturating inside the subtraction.
+type DiskSectorMap = HashMap<String, (u64, u64)>;
+
+struct BuiltSnapshot {
+    snapshot: SystemSnapshot,
+    next_cpu_ms: HashMap<ProcessKey, u64>,
+    next_disk_sectors: DiskSectorMap,
+}
+
 const DISKSTATS_SECTOR_BYTES: u128 = 512;
 
 /// Parses `/proc/diskstats` into a map of `device_name -> (sectors_read, sectors_written)`.
