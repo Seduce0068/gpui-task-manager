@@ -87,7 +87,7 @@ pub(super) type SharedProbe = Arc<Mutex<Option<Box<dyn SystemProbe>>>>;
 /// `--demo` is the *only* route to synthetic data, and a failed native probe is
 /// an explicit error rather than an implicit switch to demo data (R3-S02).
 ///
-/// A failed startup deliberately carries no probe: [`TaskManagerApp`] keeps an
+/// A failed startup deliberately carries no probe: [`super::TaskManagerApp`] keeps an
 /// empty `SharedProbe`, shows the shared failure message as a persistent status
 /// and never displays the DEMO badge.
 #[derive(Clone, Debug, PartialEq, Eq)]
