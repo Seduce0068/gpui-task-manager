@@ -2257,7 +2257,8 @@ impl TaskManagerApp {
                         .child(if let Some(icon) = resolved_icon {
                             let accent = app_icon_color(icon.category);
                             let glyph_fg = on_fill_text_color(accent, palette().surface);
-                            div()
+                            let glyph = icon.category.glyph();
+                            let badge = div()
                                 .id(("app-icon", index))
                                 .aria_label(icon.category.label())
                                 .w(px(18.0))
@@ -2270,10 +2271,30 @@ impl TaskManagerApp {
                                 .bg(rgb(palette().surface))
                                 .border_1()
                                 .border_color(rgb(status_color(status)))
-                                .text_xs()
-                                .text_color(rgb(glyph_fg))
-                                .child(icon.category.glyph())
-                                .into_any_element()
+                                .overflow_hidden();
+                            if let Some(path) = icon.icon_path {
+                                badge
+                                    .child(
+                                        img(path)
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .object_fit(ObjectFit::Contain)
+                                            .with_fallback(move || {
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(glyph_fg))
+                                                    .child(glyph)
+                                                    .into_any_element()
+                                            }),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                badge
+                                    .text_xs()
+                                    .text_color(rgb(glyph_fg))
+                                    .child(glyph)
+                                    .into_any_element()
+                            }
                         } else {
                             div()
                                 .w(px(6.0))

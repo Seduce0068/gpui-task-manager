@@ -129,10 +129,10 @@ impl DesktopIconIndex {
                 if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
                     continue;
                 }
-                let Ok(meta) = fs::symlink_metadata(&path) else {
+                let Ok(meta) = fs::metadata(&path) else {
                     continue;
                 };
-                if !meta.file_type().is_file() || meta.len() > MAX_DESKTOP_BYTES {
+                if !meta.is_file() || meta.len() > MAX_DESKTOP_BYTES {
                     continue;
                 }
                 let Some(content) = read_desktop_bounded(&path) else {
@@ -308,11 +308,55 @@ fn parse_desktop_entry(content: &str) -> Option<DesktopEntry> {
     })
 }
 
+/// Splits an `Exec=` or command line string into tokens while respecting
+/// single/double quotes and backslash escapes (for paths containing spaces).
+fn split_exec_tokens(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in command.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && !in_single {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if ch.is_whitespace() && !in_single && !in_double {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if escaped {
+        current.push('\\');
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
 /// Extracts and lowercases the executable basename from an `Exec=` or command
 /// line string, skipping `env` wrappers and stripping quotes / field codes.
 pub fn extract_exec_basename(command: &str) -> Option<String> {
-    for token in command.split_whitespace() {
-        let cleaned = token.trim_matches(|c| c == '"' || c == '\'');
+    for token in split_exec_tokens(command) {
+        let cleaned = token.trim();
         if cleaned.is_empty() || cleaned.starts_with('%') || cleaned == "env" {
             continue;
         }
@@ -422,15 +466,17 @@ pub fn classify_category(
         return AppIconCategory::System;
     }
 
-    let name_l = name.to_ascii_lowercase();
-    let cmd_l = command.to_ascii_lowercase();
+    let name_l = normalize_exec_basename(name).unwrap_or_else(|| name.to_ascii_lowercase());
+    let exec_l = extract_exec_basename(command).unwrap_or_default();
     let matches_any = |needles: &[&str]| {
-        needles
-            .iter()
-            .any(|needle| name_l.contains(needle) || cmd_l.contains(needle))
+        needles.iter().any(|needle| {
+            matches_exec_token(&name_l, needle) || matches_exec_token(&exec_l, needle)
+        })
     };
 
-    if matches_any(&["firefox", "chrome", "chromium", "brave", "vivaldi", "edge"]) {
+    if matches_any(&[
+        "firefox", "chrome", "chromium", "brave", "vivaldi", "edge", "msedge",
+    ]) {
         AppIconCategory::Browser
     } else if matches_any(&[
         "konsole",
@@ -494,6 +540,18 @@ pub fn classify_category(
     } else {
         AppIconCategory::Generic
     }
+}
+
+fn matches_exec_token(candidate: &str, needle: &str) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    if candidate == needle {
+        return true;
+    }
+    candidate
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|segment| segment == needle)
 }
 
 fn read_desktop_bounded(path: &Path) -> Option<String> {
@@ -664,6 +722,85 @@ Icon=../../etc/passwd
         assert_eq!(
             classify_category("customtool", "/opt/customtool", &[]),
             AppIconCategory::Generic
+        );
+    }
+
+    #[test]
+    fn extract_exec_basename_handles_quoted_paths_with_spaces() {
+        assert_eq!(
+            extract_exec_basename(r#""/opt/My App/bin/my-app" %U"#).as_deref(),
+            Some("my-app")
+        );
+        assert_eq!(
+            extract_exec_basename("env FOO=1 '/usr/local/My Tools/editor' --new").as_deref(),
+            Some("editor")
+        );
+        assert_eq!(
+            extract_exec_basename(r"/opt/My\ App/runner --flag").as_deref(),
+            Some("runner")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_dirs_indexes_symlinked_desktop_files() {
+        use std::os::unix::fs::symlink;
+
+        let base = unique_temp_dir("symlink");
+        let store = base.join("store");
+        let apps = base.join("applications");
+        fs::create_dir_all(&store).expect("store");
+        fs::create_dir_all(&apps).expect("apps");
+
+        let target = store.join("nixterm.desktop");
+        fs::write(
+            &target,
+            "[Desktop Entry]
+Exec=/nix/store/abc-nixterm/bin/nixterm
+Icon=nixterm
+Categories=System;TerminalEmulator;
+",
+        )
+        .expect("write target");
+        symlink(&target, apps.join("nixterm.desktop")).expect("create symlink");
+
+        let index = DesktopIconIndex::from_dirs(&[apps], Vec::new());
+        let resolved = index.resolve("nixterm", "/nix/store/abc-nixterm/bin/nixterm");
+        assert_eq!(resolved.category, AppIconCategory::Terminal);
+        assert_eq!(resolved.icon_name.as_deref(), Some("nixterm"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn category_heuristics_avoid_false_positive_substrings() {
+        assert_eq!(
+            classify_category("encode", "/usr/bin/encode --codec h264", &[]),
+            AppIconCategory::Generic
+        );
+        assert_eq!(
+            classify_category("knowledge", "/usr/bin/knowledge --ledger", &[]),
+            AppIconCategory::Generic
+        );
+        assert_eq!(
+            classify_category("jobs", "/usr/bin/jobs --observability", &[]),
+            AppIconCategory::Generic
+        );
+        assert_eq!(
+            classify_category("fisher", "/usr/bin/fisher --initialized", &[]),
+            AppIconCategory::Generic
+        );
+        assert_eq!(
+            classify_category("code-insiders", "/usr/bin/code-insiders .", &[]),
+            AppIconCategory::Editor
+        );
+        assert_eq!(
+            classify_category("microsoft-edge", "/usr/bin/microsoft-edge-stable", &[]),
+            AppIconCategory::Browser
+        );
+        assert_eq!(
+            classify_category("obs-studio", "/usr/bin/obs", &[]),
+            AppIconCategory::Media
         );
     }
 }
