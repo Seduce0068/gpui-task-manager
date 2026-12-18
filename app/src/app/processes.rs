@@ -382,6 +382,128 @@ impl TaskManagerApp {
             .unwrap_or(target_visible_index)
     }
 
+    pub(super) fn table_totals_bar(&mut self) -> Option<Div> {
+        let total_process_count = self.dashboard.snapshot()?.processes.len();
+        let visible_count = self.dashboard.visible_count();
+        let is_filtered = visible_count < total_process_count;
+
+        let mut app_totals = GroupTotals::default();
+        let mut bg_totals = GroupTotals::default();
+        for visible_index in 0..visible_count {
+            let proc_info = self.dashboard.snapshot().and_then(|snap| {
+                let row_index = *self.dashboard.visible_indices().get(visible_index)?;
+                let proc = snap.processes.get(row_index)?;
+                Some((
+                    proc.name.clone(),
+                    proc.command.clone(),
+                    proc.cpu_percent,
+                    proc.memory_bytes,
+                    proc.threads,
+                ))
+            });
+            let Some((name, command, cpu, mem, threads)) = proc_info else {
+                continue;
+            };
+            if self
+                .app_icon_cache
+                .lookup(&name, &command)
+                .is_foreground_app()
+            {
+                app_totals.add_process(cpu, mem, threads);
+            } else {
+                bg_totals.add_process(cpu, mem, threads);
+            }
+        }
+
+        let combined_cpu = app_totals.cpu_percent + bg_totals.cpu_percent;
+        let combined_mem = app_totals
+            .memory_bytes
+            .saturating_add(bg_totals.memory_bytes);
+        let combined_threads = app_totals.threads.saturating_add(bg_totals.threads);
+
+        let label = format_table_totals_label(
+            is_filtered,
+            visible_count,
+            total_process_count,
+            app_totals.cpu_percent,
+            bg_totals.cpu_percent,
+        );
+
+        let bar_bg = palette().surface;
+        let label_fg = on_fill_text_color(
+            if is_filtered {
+                palette().yellow
+            } else {
+                palette().text
+            },
+            bar_bg,
+        );
+        let value_fg = on_fill_text_color(palette().text, bar_bg);
+        let muted_fg = on_fill_text_color(palette().muted, bar_bg);
+
+        Some(
+            div()
+                .id("table-totals-bar")
+                .w_full()
+                .h(px(26.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(rgb(bar_bg))
+                .border_b_1()
+                .border_color(rgb(palette().surface_hi))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.0))
+                        .truncate()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(label_fg))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .w(px(COL_CPU))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(value_fg))
+                        .child(format::format_cpu_percent(combined_cpu)),
+                )
+                .child(
+                    div()
+                        .w(px(COL_MEMORY))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(value_fg))
+                        .child(format::format_bytes(combined_mem)),
+                )
+                .child(div().w(px(COL_PID)).px_1())
+                .child(div().w(px(COL_USER)))
+                .child(div().w(px(COL_STATUS)))
+                .child(
+                    div()
+                        .w(px(COL_THREADS))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_xs()
+                        .text_color(rgb(muted_fg))
+                        .child(combined_threads.to_string()),
+                ),
+        )
+    }
+
     pub(super) fn process_group_header(
         &self,
         label: &'static str,
@@ -1103,5 +1225,27 @@ impl TaskManagerApp {
                     .overflow_y_scroll()
                     .child(content),
             )
+    }
+}
+
+pub(super) fn format_table_totals_label(
+    is_filtered: bool,
+    visible_count: usize,
+    total_count: usize,
+    app_cpu: f32,
+    bg_cpu: f32,
+) -> String {
+    if is_filtered {
+        format!(
+            "絞り込み合計 ({visible_count}/{total_count}) · アプリ {} / バック {}",
+            format::format_cpu_percent(app_cpu),
+            format::format_cpu_percent(bg_cpu)
+        )
+    } else {
+        format!(
+            "全プロセス合計 ({total_count}) · アプリ {} / バック {}",
+            format::format_cpu_percent(app_cpu),
+            format::format_cpu_percent(bg_cpu)
+        )
     }
 }

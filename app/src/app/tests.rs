@@ -1092,3 +1092,15 @@ fn total_disk_io_rates_deduplicates_shared_block_devices() {
     ];
     assert_eq!(total_disk_io_rates(&disks), (148, 33));
 }
+
+#[::core::prelude::v1::test]
+fn table_totals_label_distinguishes_filtered_and_full_totals() {
+    let full = super::processes::format_table_totals_label(false, 844, 844, 19.0, 45.0);
+    assert_eq!(full, "全プロセス合計 (844) · アプリ 19.0% / バック 45.0%");
+
+    let filtered = super::processes::format_table_totals_label(true, 12, 844, 19.0, 0.0);
+    assert_eq!(
+        filtered,
+        "絞り込み合計 (12/844) · アプリ 19.0% / バック 0.0%"
+    );
+}
