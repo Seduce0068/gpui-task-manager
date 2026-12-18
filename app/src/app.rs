@@ -516,10 +516,8 @@ impl TaskManagerApp {
                             // it on screen. Do not scroll on every sample.
                             if this.dashboard.selected_key() != before {
                                 if let Some(position) = this.dashboard.selected_visible_index() {
-                                    let display_index =
-                                        this.display_row_index_for_visible(position);
                                     this.scroll_handle
-                                        .scroll_to_item(display_index, ScrollStrategy::Nearest);
+                                        .scroll_to_item(position, ScrollStrategy::Nearest);
                                 }
                             }
                         }
@@ -908,9 +906,8 @@ impl TaskManagerApp {
         self.execute_effects(effects, cx);
         if scroll_to_selection {
             if let Some(position) = self.dashboard.selected_visible_index() {
-                let display_index = self.display_row_index_for_visible(position);
                 self.scroll_handle
-                    .scroll_to_item(display_index, ScrollStrategy::Nearest);
+                    .scroll_to_item(position, ScrollStrategy::Nearest);
             }
         }
         if persist {
@@ -2202,21 +2199,6 @@ impl TaskManagerApp {
             );
         }
         rows
-    }
-
-    fn display_row_index_for_visible(&mut self, target_visible_index: usize) -> usize {
-        if !self.group_by_type || self.dashboard.tree_view() {
-            return target_visible_index;
-        }
-        let rows = self.build_display_rows();
-        rows.iter()
-            .position(|row| {
-                matches!(
-                    row,
-                    DisplayRow::Process { visible_index } if *visible_index == target_visible_index
-                )
-            })
-            .unwrap_or(target_visible_index)
     }
 
     fn process_group_header(&self, label: &'static str, count: usize) -> AnyElement {
