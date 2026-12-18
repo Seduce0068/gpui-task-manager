@@ -1095,18 +1095,26 @@ fn total_disk_io_rates_deduplicates_shared_block_devices() {
 
 #[::core::prelude::v1::test]
 fn table_totals_label_distinguishes_filtered_and_full_totals() {
-    let full = super::processes::format_table_totals_label(false, 844, 844, 19.0, 45.0);
-    assert_eq!(full, "全プロセス合計 (844) · アプリ 19.0% / バック 45.0%");
-
-    let filtered = super::processes::format_table_totals_label(true, 12, 844, 19.0, 0.0);
     assert_eq!(
-        filtered,
-        "絞り込み合計 (12/844) · アプリ 19.0% / バック 0.0%"
+        super::processes::format_table_totals_label(false, 844, 844),
+        "全プロセス合計 (844)"
+    );
+    assert_eq!(
+        super::processes::format_table_totals_label(true, 12, 844),
+        "絞り込み合計 (12/844)"
+    );
+    assert_eq!(
+        super::processes::format_table_totals_breakdown(19.0, 45.0),
+        "アプリ 19.0% / バック 45.0%"
+    );
+    assert_eq!(
+        super::processes::format_table_totals_breakdown(19.0, 0.0),
+        "アプリ 19.0% / バック 0.0%"
     );
 }
 
 #[::core::prelude::v1::test]
-fn collect_table_totals_ignores_tree_collapse_when_unfiltered() {
+fn collect_table_totals_respects_visibility_and_filter_state() {
     use tm_core::{PlatformInfo, ProcessKey, ProcessSnapshot, ProcessStatus, SystemSnapshot};
 
     let parent_key = ProcessKey::new(100, 1);
@@ -1189,12 +1197,9 @@ fn collect_table_totals_ignores_tree_collapse_when_unfiltered() {
     assert!(((app.cpu_percent + bg.cpu_percent) - 10.0).abs() < 1e-4);
     assert_eq!(app.memory_bytes + bg.memory_bytes, 1_000);
     assert_eq!(app.threads + bg.threads, 2);
-    let label = super::processes::format_table_totals_label(
-        is_filtered,
-        visible,
-        total,
-        app.cpu_percent,
-        bg.cpu_percent,
-    );
-    assert!(label.starts_with("絞り込み合計 (1/2)"));
+    let label = super::processes::format_table_totals_label(is_filtered, visible, total);
+    let breakdown =
+        super::processes::format_table_totals_breakdown(app.cpu_percent, bg.cpu_percent);
+    assert_eq!(label, "絞り込み合計 (1/2)");
+    assert_eq!(breakdown, "アプリ 0.0% / バック 10.0%");
 }

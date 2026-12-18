@@ -392,13 +392,9 @@ impl TaskManagerApp {
             .saturating_add(bg_totals.memory_bytes);
         let combined_threads = app_totals.threads.saturating_add(bg_totals.threads);
 
-        let label = format_table_totals_label(
-            is_filtered,
-            visible_count,
-            total_process_count,
-            app_totals.cpu_percent,
-            bg_totals.cpu_percent,
-        );
+        let label = format_table_totals_label(is_filtered, visible_count, total_process_count);
+        let breakdown =
+            format_table_totals_breakdown(app_totals.cpu_percent, bg_totals.cpu_percent);
 
         let bar_bg = palette().surface;
         let label_fg = on_fill_text_color(
@@ -458,9 +454,18 @@ impl TaskManagerApp {
                         .text_color(rgb(value_fg))
                         .child(format::format_bytes(combined_mem)),
                 )
-                .child(div().w(px(COL_PID)).px_1())
-                .child(div().w(px(COL_USER)))
-                .child(div().w(px(COL_STATUS)))
+                .child(
+                    div()
+                        .w(px(COL_PID + COL_USER + COL_STATUS + 16.0))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .truncate()
+                        .text_xs()
+                        .text_color(rgb(muted_fg))
+                        .child(breakdown),
+                )
                 .child(
                     div()
                         .w(px(COL_THREADS))
@@ -1203,22 +1208,20 @@ pub(super) fn format_table_totals_label(
     is_filtered: bool,
     visible_count: usize,
     total_count: usize,
-    app_cpu: f32,
-    bg_cpu: f32,
 ) -> String {
     if is_filtered {
-        format!(
-            "絞り込み合計 ({visible_count}/{total_count}) · アプリ {} / バック {}",
-            format::format_cpu_percent(app_cpu),
-            format::format_cpu_percent(bg_cpu)
-        )
+        format!("絞り込み合計 ({visible_count}/{total_count})")
     } else {
-        format!(
-            "全プロセス合計 ({total_count}) · アプリ {} / バック {}",
-            format::format_cpu_percent(app_cpu),
-            format::format_cpu_percent(bg_cpu)
-        )
+        format!("全プロセス合計 ({total_count})")
     }
+}
+
+pub(super) fn format_table_totals_breakdown(app_cpu: f32, bg_cpu: f32) -> String {
+    format!(
+        "アプリ {} / バック {}",
+        format::format_cpu_percent(app_cpu),
+        format::format_cpu_percent(bg_cpu)
+    )
 }
 
 pub(super) fn accumulate_group_totals<'a>(
