@@ -1,6 +1,6 @@
 # web/ — ブラウザ版 GPUI タスクマネージャーシェル
 
-gpui-pre 0.3.12 の Web バックエンド（`wasm32-unknown-unknown`）で動く、
+gpui 0.3.0 の Web バックエンド（`wasm32-unknown-unknown`）で動く、
 **読み取り専用**のタスクマネージャー UI です。ネイティブ版と同じ
 `tm-core`（ドメイン・整形・DemoProbe）と `tm-viewmodel`（Dashboard reducer）を使い、
 データ供給だけを差し替えます。
@@ -165,7 +165,7 @@ python3 cdp_verify_web.py \
   `body[data-gpui-proof]` に状態（mode / tick / rows / filter / selected_pid /
   sort / live_error / viewport サイズ）を書き出します。GPUI は canvas 描画なので、
   CDP から観測できるのはこのフックだけです。
-- クリック座標は `src/shell.rs` のレイアウト定数（ヘッダー 52px、概要 186px、
+- クリック座標は `src/shell.rs` のレイアウト定数（ヘッダー 52px、概要 260px、
   ツールバー 36px、行 30px など）から計算しています。レイアウトを変えたら
   `scripts/cdp_verify_web.py` の定数も更新してください。
 
@@ -196,7 +196,7 @@ python3 cdp_verify_web.py \
 ## ライセンス
 
 - 本 crate のコード: AGPL-3.0-or-later（リポジトリ本体と同じ）
-- `gpui-pre` / `gpui-pre-platform` / `gpui-pre-web` 0.3.12: Apache-2.0
+- `gpui` / `gpui_platform` / `gpui_platform_web` 0.3.0: Apache-2.0
 - IBM Plex Sans / Mono: SIL OFL 1.1（`assets/fonts/LICENSE-IBM-Plex.txt`）
 - 他プロジェクトからコピーした AGPL/GPL コードは含みません（`poc-wasm` と同じプロジェクトの自作コードのみ再利用）。本 crate 自体は上のとおり AGPL-3.0-or-later です。
 

@@ -107,9 +107,9 @@ chmod 600 ~/.config/tm-agent.token
 
 ## 6. 依存関係ポリシー
 
-- GPUI 系（`gpui-kit` / `gpui-pre*`）、`sysinfo`、`rustix` は**完全一致ピン**。
+- GPUI 系（`gpui-kit` / `gpui-pre*`）、`sysinfo`、`rustix` は `Cargo.lock` で固定する（マニフェストは互換範囲指定）。
   `Cargo.lock` をコミットする。
-- `rustix` は RUSTSEC-2026-0486 の修正版 `=1.1.6` に固定。
+- `rustix` は RUSTSEC-2026-0486 の修正版（1.1.6）を含む範囲で `Cargo.lock` に固定。
 - `cargo audit` と `cargo-deny`（advisories / bans / licenses / sources）を CI で
   実行する。ローカルは `scripts/check.sh`（deny / vet / machete）と別途
   `cargo audit`（root / web）。既知の未保守・重複は `deny.toml` で理由付きに管理する。
