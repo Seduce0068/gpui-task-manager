@@ -400,7 +400,7 @@ pub fn action_button(
 mod tests {
     use super::*;
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn compute_pie_angles_partitions_full_circle_and_skips_non_positive() {
         let angles = compute_pie_angles(&[25.0, 0.0, -5.0, 75.0]);
         assert_eq!(angles.len(), 4);
@@ -414,7 +414,7 @@ mod tests {
         assert!(((e3 - s3) - TAU * 0.75).abs() < 1e-4);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn compute_pie_angles_handles_all_zero_and_nan() {
         let angles = compute_pie_angles(&[0.0, f32::NAN, -1.0]);
         assert_eq!(angles, vec![None, None, None]);
