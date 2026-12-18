@@ -382,7 +382,7 @@ impl TaskManagerApp {
             .unwrap_or(target_visible_index)
     }
 
-    pub(super) fn table_totals_bar(&mut self) -> Option<Div> {
+    pub(super) fn table_totals_bar(&mut self) -> Option<Stateful<Div>> {
         let total_process_count = self.dashboard.snapshot()?.processes.len();
         let visible_count = self.dashboard.visible_count();
         let is_filtered = visible_count < total_process_count;
