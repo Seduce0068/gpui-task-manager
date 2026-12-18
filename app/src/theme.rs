@@ -174,15 +174,33 @@ pub const ROW_HEIGHT: f32 = 30.0;
 pub const MEMORY_ELEVATED_BYTES: u64 = 512 * 1024 * 1024;
 /// Resident memory threshold above which a process row is tinted as high (2 GiB).
 pub const MEMORY_HIGH_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// CPU threshold above which a process cell receives a subtle heat tint.
+/// CPU threshold above which a process cell receives an elevated tint and emphasis.
 pub const CPU_ELEVATED_PERCENT: f32 = 25.0;
+/// Overview utilisation threshold above which [`usage_color`] switches to yellow.
+pub const CPU_WARNING_PERCENT: f32 = 60.0;
+/// Utilisation threshold above which both overview and process cells switch to red.
+pub const CPU_HIGH_PERCENT: f32 = 85.0;
 
-/// Colour for a 0..=100 utilisation value: green → yellow → red.
+/// Colour for a 0..=100 overview utilisation value: green → yellow → red.
 pub fn usage_color(percent: f32) -> u32 {
     let p = palette();
-    if percent >= 85.0 {
+    if percent >= CPU_HIGH_PERCENT {
         p.red
-    } else if percent >= 60.0 {
+    } else if percent >= CPU_WARNING_PERCENT {
+        p.yellow
+    } else {
+        p.green
+    }
+}
+
+/// Foreground colour for a process-table CPU cell, aligned with [`cpu_cell_bg`]
+/// thresholds so elevated (`>= 25%`) cells pair yellow text with the yellow
+/// tint and high (`>= 85%`) cells pair red text with the red tint.
+pub fn cpu_cell_color(percent: f32) -> u32 {
+    let p = palette();
+    if percent >= CPU_HIGH_PERCENT {
+        p.red
+    } else if percent >= CPU_ELEVATED_PERCENT {
         p.yellow
     } else {
         p.green
@@ -206,7 +224,7 @@ pub fn cpu_cell_bg(percent: f32, selected: bool) -> Option<u32> {
     if selected || !percent.is_finite() || percent < CPU_ELEVATED_PERCENT {
         return None;
     }
-    let high = percent >= 85.0;
+    let high = percent >= CPU_HIGH_PERCENT;
     Some(match (theme(), high) {
         (Theme::Light, true) => 0xfde8ec,
         (Theme::Light, false) => 0xfef4dc,
@@ -242,7 +260,37 @@ pub fn format_clock(unix_secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard};
+
     use super::*;
+
+    /// Serialises tests that read or mutate the process-global theme.
+    static THEME_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Restores the active theme on drop even if a test panics.
+    struct ThemeGuard {
+        original: Theme,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl ThemeGuard {
+        fn new() -> Self {
+            let lock = match THEME_TEST_LOCK.lock() {
+                Ok(lock) => lock,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            Self {
+                original: theme(),
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for ThemeGuard {
+        fn drop(&mut self) {
+            set_theme(self.original);
+        }
+    }
 
     #[test]
     fn clock_formats_utc_time_of_day() {
@@ -253,15 +301,27 @@ mod tests {
 
     #[test]
     fn usage_colours_follow_thresholds() {
+        let _guard = ThemeGuard::new();
         let p = palette();
         assert_eq!(usage_color(0.0), p.green);
         assert_eq!(usage_color(59.9), p.green);
-        assert_eq!(usage_color(60.0), p.yellow);
-        assert_eq!(usage_color(85.0), p.red);
+        assert_eq!(usage_color(CPU_WARNING_PERCENT), p.yellow);
+        assert_eq!(usage_color(CPU_HIGH_PERCENT), p.red);
+    }
+
+    #[test]
+    fn cpu_cell_colours_align_with_heat_tint_thresholds() {
+        let _guard = ThemeGuard::new();
+        let p = palette();
+        assert_eq!(cpu_cell_color(0.0), p.green);
+        assert_eq!(cpu_cell_color(24.9), p.green);
+        assert_eq!(cpu_cell_color(CPU_ELEVATED_PERCENT), p.yellow);
+        assert_eq!(cpu_cell_color(CPU_HIGH_PERCENT), p.red);
     }
 
     #[test]
     fn memory_usage_colours_follow_thresholds() {
+        let _guard = ThemeGuard::new();
         let p = palette();
         assert_eq!(memory_usage_color(0), p.subtext);
         assert_eq!(memory_usage_color(MEMORY_ELEVATED_BYTES - 1), p.subtext);
@@ -271,6 +331,7 @@ mod tests {
 
     #[test]
     fn heat_tints_only_apply_to_elevated_unselected_cells() {
+        let _guard = ThemeGuard::new();
         assert_eq!(cpu_cell_bg(10.0, false), None);
         assert_eq!(cpu_cell_bg(90.0, true), None);
         assert_eq!(cpu_cell_bg(f32::NAN, false), None);
@@ -291,6 +352,7 @@ mod tests {
 
     #[test]
     fn set_theme_switches_palette() {
+        let _guard = ThemeGuard::new();
         set_theme(tm_viewmodel::Theme::Light);
         assert_eq!(palette().base, LIGHT.base);
         set_theme(tm_viewmodel::Theme::Dark);
