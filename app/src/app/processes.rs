@@ -1221,6 +1221,25 @@ pub(super) fn format_table_totals_label(
     }
 }
 
+pub(super) fn accumulate_group_totals<'a>(
+    processes: impl IntoIterator<Item = &'a tm_core::ProcessSnapshot>,
+    app_icon_cache: &mut crate::app_icons::AppIconCache,
+) -> (GroupTotals, GroupTotals) {
+    let mut app_totals = GroupTotals::default();
+    let mut bg_totals = GroupTotals::default();
+    for proc in processes {
+        if app_icon_cache
+            .lookup(&proc.name, &proc.command)
+            .is_foreground_app()
+        {
+            app_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+        } else {
+            bg_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+        }
+    }
+    (app_totals, bg_totals)
+}
+
 pub(super) fn collect_table_totals(
     dashboard: &Dashboard,
     app_icon_cache: &mut crate::app_icons::AppIconCache,
@@ -1231,31 +1250,16 @@ pub(super) fn collect_table_totals(
     let visible_indices = dashboard.visible_indices();
     let visible_count = visible_indices.len();
 
-    let mut app_totals = GroupTotals::default();
-    let mut bg_totals = GroupTotals::default();
-
-    let mut add = |proc: &tm_core::ProcessSnapshot| {
-        if app_icon_cache
-            .lookup(&proc.name, &proc.command)
-            .is_foreground_app()
-        {
-            app_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
-        } else {
-            bg_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
-        }
-    };
-
-    if is_filtered {
-        for &row_index in visible_indices {
-            if let Some(proc) = snap.processes.get(row_index) {
-                add(proc);
-            }
-        }
+    let (app_totals, bg_totals) = if is_filtered {
+        accumulate_group_totals(
+            visible_indices
+                .iter()
+                .filter_map(|&row_index| snap.processes.get(row_index)),
+            app_icon_cache,
+        )
     } else {
-        for proc in &snap.processes {
-            add(proc);
-        }
-    }
+        accumulate_group_totals(&snap.processes, app_icon_cache)
+    };
 
     Some((
         is_filtered,

@@ -4,36 +4,10 @@ use super::*;
 
 impl TaskManagerApp {
     pub(super) fn compute_group_totals(&mut self) -> (GroupTotals, GroupTotals) {
-        let mut app_totals = GroupTotals::default();
-        let mut bg_totals = GroupTotals::default();
         let Some(snap) = self.dashboard.snapshot() else {
-            return (app_totals, bg_totals);
+            return (GroupTotals::default(), GroupTotals::default());
         };
-        let rows: Vec<_> = snap
-            .processes
-            .iter()
-            .map(|proc| {
-                (
-                    proc.name.clone(),
-                    proc.command.clone(),
-                    proc.cpu_percent,
-                    proc.memory_bytes,
-                    proc.threads,
-                )
-            })
-            .collect();
-        for (name, command, cpu_percent, memory_bytes, threads) in rows {
-            let is_app = self
-                .app_icon_cache
-                .lookup(&name, &command)
-                .is_foreground_app();
-            if is_app {
-                app_totals.add_process(cpu_percent, memory_bytes, threads);
-            } else {
-                bg_totals.add_process(cpu_percent, memory_bytes, threads);
-            }
-        }
-        (app_totals, bg_totals)
+        super::processes::accumulate_group_totals(&snap.processes, &mut self.app_icon_cache)
     }
 
     pub(super) fn overview(&mut self, summary: &Summary, layout: ResponsiveLayout) -> Div {
