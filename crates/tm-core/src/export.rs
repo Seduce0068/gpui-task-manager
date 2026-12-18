@@ -305,6 +305,15 @@ pub fn snapshot_to_json(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_
         out.push_str(",\n");
         push_key(out, 4, "used_bytes");
         push_display(out, disk.used_bytes);
+        out.push_str(",\n");
+        push_key(out, 4, "read_bytes_per_sec");
+        push_display(out, disk.read_bytes_per_sec);
+        out.push_str(",\n");
+        push_key(out, 4, "written_bytes_per_sec");
+        push_display(out, disk.written_bytes_per_sec);
+        out.push_str(",\n");
+        push_key(out, 4, "device_name");
+        push_json_opt_string(out, disk.device_name.as_deref());
         out.push('\n');
     });
     out.push_str(",\n");
@@ -633,9 +642,9 @@ mod tests {
                 total_bytes: 100,
                 available_bytes: 40,
                 used_bytes: 60,
-                read_bytes_per_sec: 0,
-                written_bytes_per_sec: 0,
-                device_name: None,
+                read_bytes_per_sec: 12_345,
+                written_bytes_per_sec: 67_890,
+                device_name: Some("my-host-nvme0n1p1".into()),
             }],
             components: vec![ComponentSnapshot {
                 label: "my-host CPU Package".into(),
@@ -996,6 +1005,41 @@ mod tests {
         assert!(json.contains("\"threads\": 4"), "{json}");
         assert!(json.contains("\"parent_pid\": null"), "{json}");
         assert!(json.contains("\"max_c\": null"), "{json}");
+        assert!(json.contains("\"read_bytes_per_sec\": 12345"), "{json}");
+        assert!(json.contains("\"written_bytes_per_sec\": 67890"), "{json}");
+        assert!(
+            json.contains("\"device_name\": \"host-nvme0n1p1\""),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn json_export_includes_disk_io_rates_and_nullable_device_name() {
+        let mut snapshot = SystemSnapshot::default();
+        snapshot.disks.push(DiskUsageSnapshot {
+            mount_point: "/".into(),
+            total_bytes: 500,
+            available_bytes: 200,
+            used_bytes: 300,
+            read_bytes_per_sec: 4_096,
+            written_bytes_per_sec: 8_192,
+            device_name: Some("nvme0n1p7".into()),
+        });
+        snapshot.disks.push(DiskUsageSnapshot {
+            mount_point: "/boot/efi".into(),
+            total_bytes: 100,
+            available_bytes: 90,
+            used_bytes: 10,
+            read_bytes_per_sec: 0,
+            written_bytes_per_sec: 0,
+            device_name: None,
+        });
+        let json = snapshot_to_json(&snapshot, &secret_ids());
+        assert_well_formed_json(&json);
+        assert!(json.contains("\"read_bytes_per_sec\": 4096"), "{json}");
+        assert!(json.contains("\"written_bytes_per_sec\": 8192"), "{json}");
+        assert!(json.contains("\"device_name\": \"nvme0n1p7\""), "{json}");
+        assert!(json.contains("\"device_name\": null"), "{json}");
     }
 
     #[test]

@@ -562,7 +562,16 @@ fn run_token_action(action: TokenAction) -> i32 {
     }
 }
 
+/// Short baseline window for headless native `--export` so process CPU% and
+/// `/proc/diskstats` throughput deltas are populated instead of returning 0 on
+/// the first sample. Matches `sysinfo`'s minimum CPU update interval (~200 ms).
+const NATIVE_EXPORT_WARMUP: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// Samples one snapshot and writes the requested format.
+///
+/// For native exports, takes a brief baseline sample followed by
+/// [`NATIVE_EXPORT_WARMUP`] before capturing the exported snapshot so CPU% and
+/// disk I/O rates reflect live activity rather than an initial zero delta.
 ///
 /// Returns a classified exit status: `4` when the probe cannot be created or
 /// sampled, `1` when the file cannot be written, `0` on success. As on the GUI
@@ -583,6 +592,13 @@ fn run_export(request: &ExportRequest, demo: bool) -> i32 {
                 return EXIT_PROBE;
             }
         };
+    if !demo {
+        if let Err(error) = probe.sample() {
+            eprintln!("gpui-task-manager: スナップショット取得に失敗: {error}");
+            return EXIT_PROBE;
+        }
+        std::thread::sleep(NATIVE_EXPORT_WARMUP);
+    }
     let snapshot = match probe.sample() {
         Ok(snapshot) => snapshot,
         Err(error) => {
