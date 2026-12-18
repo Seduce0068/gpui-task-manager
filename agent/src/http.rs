@@ -105,9 +105,6 @@ fn read_head_with_timeout(
     stream: &mut TcpStream,
     timeout: Duration,
 ) -> Result<Option<Request>, (ParseError, Vec<u8>)> {
-    // Enforce the absolute deadline even if a caller forgot to set a socket
-    // read timeout: cap each blocking read at the remaining budget.
-    let _ = stream.set_read_timeout(Some(timeout.min(READ_TIMEOUT)));
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     let deadline = Instant::now() + timeout;
@@ -122,22 +119,26 @@ fn read_head_with_timeout(
         if buffer.len() > MAX_HEADER_BYTES {
             return Err((ParseError::TooLarge, buffer));
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err((ParseError::Timeout, buffer));
         }
-        let read = stream.read(&mut chunk).map_err(|err| {
-            (
+        // Cap each blocking read at the remaining budget so a trickling peer
+        // cannot overshoot `HEAD_TIMEOUT` by up to `READ_TIMEOUT`.
+        let _ = stream.set_read_timeout(Some(remaining.min(READ_TIMEOUT)));
+        let read = match stream.read(&mut chunk) {
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err)
                 if matches!(
                     err.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) {
-                    ParseError::Timeout
-                } else {
-                    ParseError::Malformed
-                },
-                Vec::new(),
-            )
-        })?;
+                ) =>
+            {
+                return Err((ParseError::Timeout, buffer));
+            }
+            Err(_) => return Err((ParseError::Malformed, buffer)),
+        };
         if Instant::now() >= deadline {
             return Err((ParseError::Timeout, buffer));
         }
@@ -158,18 +159,21 @@ pub fn parse_request(head: &[u8]) -> Result<Request, ParseError> {
     let mut lines = text.split("\r\n");
     let request_line = lines.next().ok_or(ParseError::Malformed)?;
 
-    let parts = request_line.split_whitespace().collect::<Vec<&str>>();
-    if parts.len() != 3 {
+    // RFC 9112 §3: request-line fields are separated by a single ASCII SP.
+    // `split_whitespace` would accept tabs, multiple spaces, or Unicode spaces.
+    let mut parts = request_line.split(' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
         return Err(ParseError::Malformed);
-    }
-    let (method, target, version) = (parts[0], parts[1], parts[2]);
-    if method.is_empty() {
+    };
+    if method.is_empty() || !method.bytes().all(|byte| byte.is_ascii_alphabetic()) {
         return Err(ParseError::Malformed);
     }
     if version != "HTTP/1.1" && version != "HTTP/1.0" {
         return Err(ParseError::Malformed);
     }
-    if !target.starts_with('/') {
+    if !target.starts_with('/') || target.bytes().any(|byte| byte <= 0x20 || byte == 0x7f) {
         return Err(ParseError::Malformed);
     }
     let (path, query) = match target.split_once('?') {
@@ -290,6 +294,14 @@ pub fn write_response(stream: &mut TcpStream, response: &Response) -> io::Result
     head.push_str("Cache-Control: no-store\r\n");
     head.push_str("X-Content-Type-Options: nosniff\r\n");
     for (name, value) in &response.extra_headers {
+        if name.bytes().any(|b| b == b'\r' || b == b'\n' || b == b':')
+            || value.bytes().any(|b| b == b'\r' || b == b'\n')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "response header contains forbidden control character",
+            ));
+        }
         head.push_str(name);
         head.push_str(": ");
         head.push_str(value);
@@ -398,8 +410,10 @@ pub fn allowed_origin_from_raw_head(head: &[u8]) -> Option<String> {
     let _request_line = lines.next()?;
     let mut origin = None;
     for line in lines {
+        // Stop at the header/body boundary (`\r\n\r\n`) so body lines are
+        // never interpreted as HTTP headers.
         if line.is_empty() {
-            continue;
+            break;
         }
         // A malformed line is usually the very reason the head failed to parse.
         // Skip it rather than discarding an otherwise valid Origin: the caller
@@ -945,6 +959,61 @@ mod tests {
         assert_eq!(
             allowed_origin_from_raw_head(&kept).as_deref(),
             Some("http://localhost:5173")
+        );
+    }
+
+    #[test]
+    fn raw_head_origin_ignores_body_after_header_terminator() {
+        let raw = b"GET /healthz HTTP/1.1\r\nBad Header\r\n\r\nOrigin: http://127.0.0.1:5173\r\n";
+        assert_eq!(allowed_origin_from_raw_head(raw), None);
+    }
+
+    #[test]
+    fn request_line_rejects_tabs_controls_and_extra_spaces() {
+        for raw in [
+            &b"GET\t/healthz\tHTTP/1.1\r\nHost: 127.0.0.1"[..],
+            b"GET  /healthz HTTP/1.1\r\nHost: 127.0.0.1",
+            b"GET /healthz\x00 HTTP/1.1\r\nHost: 127.0.0.1",
+            b"GET /healthz\n HTTP/1.1\r\nHost: 127.0.0.1",
+            b"G3T /healthz HTTP/1.1\r\nHost: 127.0.0.1",
+        ] {
+            assert_eq!(parse_request(raw), Err(ParseError::Malformed), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn write_response_rejects_crlf_in_extra_headers() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let address = listener.local_addr().expect("local addr");
+        let _client = std::net::TcpStream::connect(address).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept");
+        let mut response = Response::empty(204, "No Content");
+        response
+            .extra_headers
+            .push(("X-Test".to_string(), "ok\r\nX-Injected: 1".to_string()));
+        let err = write_response(&mut server, &response).expect_err("must reject CRLF");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn timeout_preserves_already_received_origin_bytes() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let address = listener.local_addr().expect("local addr");
+        let mut client = std::net::TcpStream::connect(address).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept");
+        client
+            .write_all(b"GET /healthz HTTP/1.1\r\nOrigin: http://127.0.0.1:5173\r\n")
+            .expect("write partial head");
+        let (err, kept) =
+            read_head_with_timeout(&mut server, Duration::from_millis(80)).expect_err("timeout");
+        assert_eq!(err, ParseError::Timeout);
+        assert_eq!(
+            allowed_origin_from_raw_head(&kept).as_deref(),
+            Some("http://127.0.0.1:5173")
         );
     }
 }
