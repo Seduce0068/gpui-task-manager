@@ -18,7 +18,8 @@ use tm_core::demo::DemoProbe;
 use tm_core::format;
 use tm_core::{PlatformInfo, ProcessKey, ProcessStatus, Signal, SortKey, SystemProbe, Timestamp};
 use tm_viewmodel::{
-    Command, Dashboard, EditOutcome, Effect, FilterInput, DEFAULT_REFRESH_INTERVAL,
+    Command, Dashboard, EditOutcome, Effect, FilterInput, TabBarState, ViewTab,
+    DEFAULT_REFRESH_INTERVAL,
 };
 
 use crate::settings::Settings;
@@ -33,6 +34,8 @@ const COL_STATUS: f32 = 78.0;
 const COL_THREADS: f32 = 64.0;
 const DETAILS_WIDTH: f32 = 320.0;
 const MIN_DETAILS_WIDTH: f32 = 240.0;
+const CONTEXT_MENU_WIDTH: f32 = 216.0;
+const CONTEXT_MENU_MARGIN: f32 = 8.0;
 /// Overview card height aligned with the web shell (260 px) so the system card
 /// accommodates host, uptime, process count, 2 disks and up to 3 temperature
 /// sensors without overflowing into the toolbar.
@@ -245,6 +248,8 @@ pub struct TaskManagerApp {
     show_help: bool,
     settings_snapshot: Option<SettingsSnapshot>,
     settings_error: Option<&'static str>,
+    tabs: TabBarState,
+    context_menu: Option<ContextMenuState>,
     focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -348,6 +353,8 @@ impl TaskManagerApp {
             show_help: false,
             settings_snapshot: None,
             settings_error: None,
+            tabs: TabBarState::new(settings.sort, settings.tree_view, settings.details_visible),
+            context_menu: None,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -581,6 +588,7 @@ impl TaskManagerApp {
     /// capturing a snapshot so live previews can be rolled back on cancel.
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         if self.dashboard.pending_kill().is_none() && self.settings_snapshot.is_none() {
+            self.context_menu = None;
             self.show_help = false;
             self.settings_error = None;
             self.settings_snapshot = Some(SettingsSnapshot::capture(
@@ -634,8 +642,154 @@ impl TaskManagerApp {
     /// Opens the help overlay unless a higher-priority modal is open.
     fn open_help(&mut self, cx: &mut Context<Self>) {
         if self.dashboard.pending_kill().is_none() && self.settings_snapshot.is_none() {
+            self.context_menu = None;
             self.show_help = true;
             cx.notify();
+        }
+    }
+
+    fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn sync_active_tab(&mut self) {
+        self.tabs.sync_active(
+            self.dashboard.filter_text(),
+            self.dashboard.sort_spec(),
+            self.dashboard.tree_view(),
+            self.dashboard.details_visible(),
+        );
+    }
+
+    fn apply_view_tab(&mut self, tab: &ViewTab, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        if self.filter_editing {
+            self.filter_editing = false;
+            self.filter_input.unmark();
+        }
+        self.filter_input.clear();
+        if !tab.filter.is_empty() {
+            self.filter_input.replace_text(None, &tab.filter);
+        }
+        let commands = [
+            Command::SetFilterText(tab.filter.clone()),
+            Command::SetSortSpec(tab.sort_spec),
+            Command::SetTreeView(tab.tree_view),
+            Command::SetDetailsVisible(tab.details_visible),
+        ];
+        for command in commands {
+            let effects = self.dashboard.apply(command);
+            self.execute_effects(effects, cx);
+        }
+        if !tab.details_visible && self.focus_region == FocusRegion::Details {
+            self.focus_region = FocusRegion::Table;
+        }
+        cx.notify();
+    }
+
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.sync_active_tab();
+        if let Some(tab) = self.tabs.select(index).cloned() {
+            self.apply_view_tab(&tab, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn add_new_tab(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.sync_active_tab();
+        let sort_spec = self.dashboard.sort_spec();
+        let tree_view = self.dashboard.tree_view();
+        let details_visible = self.dashboard.details_visible();
+        if let Some(tab) = self
+            .tabs
+            .add_new(sort_spec, tree_view, details_visible)
+            .cloned()
+        {
+            self.apply_view_tab(&tab, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn run_tab_context_action(
+        &mut self,
+        index: usize,
+        action: TabContextAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        self.sync_active_tab();
+        let next_active = match action {
+            TabContextAction::Duplicate => self.tabs.duplicate(index).cloned(),
+            TabContextAction::Close => self.tabs.close(index).cloned(),
+            TabContextAction::CloseOthers => self.tabs.close_others(index).cloned(),
+            TabContextAction::CloseRight => self.tabs.close_right(index).cloned(),
+        };
+        if let Some(tab) = next_active {
+            self.apply_view_tab(&tab, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn run_process_context_action(
+        &mut self,
+        key: ProcessKey,
+        pid: u32,
+        name: String,
+        command: String,
+        action: ProcessContextAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        match action {
+            ProcessContextAction::ShowDetails => {
+                self.handle_command(Command::Select(Some(key)), cx);
+                if !self.dashboard.details_visible() {
+                    self.handle_command(Command::SetDetailsVisible(true), cx);
+                }
+            }
+            ProcessContextAction::CopyPid => {
+                cx.write_to_clipboard(ClipboardItem::new_string(pid.to_string()));
+                cx.notify();
+            }
+            ProcessContextAction::CopyName => {
+                if !name.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(name));
+                }
+                cx.notify();
+            }
+            ProcessContextAction::CopyCommand => {
+                if !command.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(command));
+                }
+                cx.notify();
+            }
+            ProcessContextAction::Terminate => {
+                self.handle_command(Command::Select(Some(key)), cx);
+                self.handle_command(
+                    Command::RequestSignal {
+                        key,
+                        signal: Signal::Terminate,
+                    },
+                    cx,
+                );
+            }
+            ProcessContextAction::ForceKill => {
+                self.handle_command(Command::Select(Some(key)), cx);
+                self.handle_command(
+                    Command::RequestSignal {
+                        key,
+                        signal: Signal::Kill,
+                    },
+                    cx,
+                );
+            }
         }
     }
 
@@ -858,6 +1012,12 @@ impl TaskManagerApp {
             None => {}
         }
 
+        if self.context_menu.is_some() && !self.filter_input.is_composing() && key == "escape" {
+            self.dismiss_context_menu(cx);
+            cx.stop_propagation();
+            return;
+        }
+
         // Single resolution point for every other keystroke. `key_action`
         // suppresses navigation and shell shortcuts while the filter is being
         // edited (IME candidate selection included), which is the native half
@@ -968,6 +1128,15 @@ impl TaskManagerApp {
             KeyAction::Refresh => self.handle_command(Command::Tick, cx),
             KeyAction::ShowSettings => self.open_settings(cx),
             KeyAction::ShowHelp => self.open_help(cx),
+            KeyAction::NewTab => {
+                self.add_new_tab(cx);
+                cx.stop_propagation();
+            }
+            KeyAction::CloseTab => {
+                let active = self.tabs.active_index();
+                self.run_tab_context_action(active, TabContextAction::Close, cx);
+                cx.stop_propagation();
+            }
             KeyAction::ClearFilter => {
                 if self.dashboard.filter().is_active() {
                     self.handle_command(Command::ClearFilter, cx);
@@ -1092,6 +1261,184 @@ impl TaskManagerApp {
                         }),
                     )),
             )
+    }
+
+    fn tab_bar(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active_index = self.tabs.active_index();
+        let can_add = self.tabs.can_add();
+        let tab_items: Vec<(usize, String, bool, bool, bool, bool)> = self
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let is_active = index == active_index;
+                let has_filter = if is_active {
+                    self.dashboard.filter().is_active()
+                } else {
+                    !tab.filter.is_empty()
+                };
+                let is_tree = if is_active {
+                    self.dashboard.tree_view()
+                } else {
+                    tab.tree_view
+                };
+                (
+                    index,
+                    tab.title.clone(),
+                    is_active,
+                    self.tabs.can_close(index),
+                    has_filter,
+                    is_tree,
+                )
+            })
+            .collect();
+
+        let mut strip = h_flex()
+            .id("view-tab-bar")
+            .role(Role::TabList)
+            .aria_label("ビュータブ")
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_1()
+            .bg(rgb(palette().mantle))
+            .border_b_1()
+            .border_color(rgb(palette().surface))
+            .overflow_hidden();
+
+        for (index, title, is_active, can_close, has_filter, is_tree) in tab_items {
+            let tab_bg = if is_active {
+                palette().base
+            } else {
+                palette().surface
+            };
+            let tab_border = if is_active {
+                palette().blue
+            } else {
+                palette().surface_hi
+            };
+            let tab_fg = on_fill_text_color(
+                if is_active {
+                    palette().text
+                } else {
+                    palette().subtext
+                },
+                tab_bg,
+            );
+            let badge_fg = on_fill_text_color(palette().blue, tab_bg);
+
+            let mut tab_el = h_flex()
+                .id(("view-tab", index))
+                .role(Role::Tab)
+                .aria_label(title.clone())
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py(px(3.0))
+                .rounded_sm()
+                .bg(rgb(tab_bg))
+                .border_1()
+                .border_color(rgb(tab_border))
+                .cursor_pointer()
+                .when(!is_active, |this| {
+                    this.hover(|style| style.bg(rgb(palette().surface_hi)))
+                })
+                .on_click(cx.listener(move |this, _event, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    this.select_tab(index, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _event, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.run_tab_context_action(index, TabContextAction::Close, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        this.focus_handle.focus(window, cx);
+                        this.context_menu = Some(ContextMenuState {
+                            target: ContextMenuTarget::Tab { index },
+                            position: event.position,
+                        });
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if is_active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(rgb(tab_fg))
+                        .child(title),
+                );
+
+            if has_filter {
+                tab_el = tab_el.child(div().text_xs().text_color(rgb(badge_fg)).child("·絞込"));
+            }
+            if is_tree {
+                tab_el = tab_el.child(div().text_xs().text_color(rgb(badge_fg)).child("·木"));
+            }
+            if can_close {
+                tab_el = tab_el.child(
+                    div()
+                        .id(("view-tab-close", index))
+                        .role(Role::Button)
+                        .aria_label("タブを閉じる")
+                        .px(px(3.0))
+                        .rounded_sm()
+                        .text_xs()
+                        .text_color(rgb(on_fill_text_color(palette().muted, tab_bg)))
+                        .hover(|style| style.bg(rgb(palette().surface_hi)))
+                        .on_click(cx.listener(move |this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.run_tab_context_action(index, TabContextAction::Close, cx);
+                            cx.stop_propagation();
+                        }))
+                        .child("×"),
+                );
+            }
+            strip = strip.child(tab_el);
+        }
+
+        let add_bg = palette().surface;
+        let add_fg = on_fill_text_color(
+            if can_add {
+                palette().text
+            } else {
+                palette().muted
+            },
+            add_bg,
+        );
+        strip.child(
+            div()
+                .id("view-tab-add")
+                .role(Role::Button)
+                .aria_label("新しいタブを追加")
+                .px_2()
+                .py(px(3.0))
+                .rounded_sm()
+                .bg(rgb(add_bg))
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(add_fg))
+                .when(can_add, |this| {
+                    this.cursor_pointer()
+                        .hover(|style| style.bg(rgb(palette().surface_hi)))
+                        .on_click(cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.add_new_tab(cx);
+                        }))
+                })
+                .child("+"),
+        )
     }
 
     fn overview(&self, summary: &Summary, layout: ResponsiveLayout) -> Div {
@@ -1859,8 +2206,31 @@ impl TaskManagerApp {
                 })
                 .on_click(cx.listener(move |this, _event, window, cx| {
                     this.focus_handle.focus(window, cx);
+                    this.context_menu = None;
                     this.handle_command(Command::Select(Some(key)), cx);
                 }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener({
+                        let row_name = name.clone();
+                        let row_command = command.clone();
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.handle_command(Command::Select(Some(key)), cx);
+                            this.context_menu = Some(ContextMenuState {
+                                target: ContextMenuTarget::Process {
+                                    key,
+                                    pid,
+                                    name: row_name.clone(),
+                                    command: row_command.clone(),
+                                },
+                                position: event.position,
+                            });
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -2960,6 +3330,282 @@ impl TaskManagerApp {
                 ),
         )
     }
+
+    fn context_menu_overlay(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        if self.active_modal().is_some() {
+            return None;
+        }
+        let menu = self.context_menu.clone()?;
+        let menu_bg = palette().surface;
+        let menu_border = palette().surface_hi;
+        let item_hover = palette().surface_hi;
+
+        type MenuClickHandler = Box<
+            dyn Fn(&mut TaskManagerApp, &ClickEvent, &mut Window, &mut Context<TaskManagerApp>),
+        >;
+        let make_item = |id: &'static str,
+                         label: &'static str,
+                         enabled: bool,
+                         danger: bool,
+                         on_click: MenuClickHandler| {
+            let fg = if !enabled {
+                on_fill_text_color(palette().muted, menu_bg)
+            } else if danger {
+                on_fill_text_color(palette().red, menu_bg)
+            } else {
+                on_fill_text_color(palette().text, menu_bg)
+            };
+            div()
+                .id(id)
+                .role(Role::MenuItem)
+                .aria_label(label)
+                .w_full()
+                .px_3()
+                .py(px(6.0))
+                .rounded_sm()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(fg))
+                .when(enabled, |this| {
+                    this.cursor_pointer()
+                        .hover(move |style| style.bg(rgb(item_hover)))
+                        .on_click(cx.listener(move |this, event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            on_click(this, event, window, cx);
+                            cx.stop_propagation();
+                        }))
+                })
+                .child(label)
+        };
+
+        let (estimated_height, aria_label, items_box): (f32, &'static str, Div) = match menu.target
+        {
+            ContextMenuTarget::Tab { index } => {
+                let can_add = self.tabs.can_add();
+                let can_close = self.tabs.can_close(index);
+                let can_close_others = self.tabs.can_close_others(index);
+                let can_close_right = self.tabs.can_close_right(index);
+
+                let items = v_flex()
+                    .gap(px(2.0))
+                    .child(make_item(
+                        "ctx-tab-duplicate",
+                        "タブを複製",
+                        can_add,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_tab_context_action(index, TabContextAction::Duplicate, cx);
+                        }),
+                    ))
+                    .child(make_item(
+                        "ctx-tab-close",
+                        "タブを閉じる",
+                        can_close,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_tab_context_action(index, TabContextAction::Close, cx);
+                        }),
+                    ))
+                    .child(make_item(
+                        "ctx-tab-close-others",
+                        "他のタブを閉じる",
+                        can_close_others,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_tab_context_action(index, TabContextAction::CloseOthers, cx);
+                        }),
+                    ))
+                    .child(make_item(
+                        "ctx-tab-close-right",
+                        "右側のタブを閉じる",
+                        can_close_right,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_tab_context_action(index, TabContextAction::CloseRight, cx);
+                        }),
+                    ));
+                (144.0, "タブ操作メニュー", items)
+            }
+            ContextMenuTarget::Process {
+                key,
+                pid,
+                name,
+                command,
+            } => {
+                let platform = self.dashboard.platform_info();
+                let protected = self.dashboard.is_protected(key);
+                let can_term = signal_enabled(platform, protected, Signal::Terminate);
+                let can_kill = signal_enabled(platform, protected, Signal::Kill);
+                let has_cmd = !command.is_empty();
+                let has_name = !name.is_empty();
+
+                let name_for_copy = name.clone();
+                let cmd_for_copy = command.clone();
+
+                let items = v_flex()
+                    .gap(px(2.0))
+                    .child(make_item(
+                        "ctx-proc-details",
+                        "詳細を表示",
+                        true,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_process_context_action(
+                                key,
+                                pid,
+                                String::new(),
+                                String::new(),
+                                ProcessContextAction::ShowDetails,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(make_item(
+                        "ctx-proc-copy-pid",
+                        "PID をコピー",
+                        true,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_process_context_action(
+                                key,
+                                pid,
+                                String::new(),
+                                String::new(),
+                                ProcessContextAction::CopyPid,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(make_item(
+                        "ctx-proc-copy-name",
+                        "プロセス名をコピー",
+                        has_name,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_process_context_action(
+                                key,
+                                pid,
+                                name_for_copy.clone(),
+                                String::new(),
+                                ProcessContextAction::CopyName,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(make_item(
+                        "ctx-proc-copy-command",
+                        "コマンドをコピー",
+                        has_cmd,
+                        false,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_process_context_action(
+                                key,
+                                pid,
+                                String::new(),
+                                cmd_for_copy.clone(),
+                                ProcessContextAction::CopyCommand,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(div().h(px(1.0)).my(px(2.0)).bg(rgb(menu_border)))
+                    .child(make_item(
+                        "ctx-proc-terminate",
+                        "終了 (SIGTERM)",
+                        can_term,
+                        true,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_process_context_action(
+                                key,
+                                pid,
+                                String::new(),
+                                String::new(),
+                                ProcessContextAction::Terminate,
+                                cx,
+                            );
+                        }),
+                    ))
+                    .child(make_item(
+                        "ctx-proc-force-kill",
+                        "強制終了 (SIGKILL)",
+                        can_kill,
+                        true,
+                        Box::new(move |this, _, _, cx| {
+                            this.run_process_context_action(
+                                key,
+                                pid,
+                                String::new(),
+                                String::new(),
+                                ProcessContextAction::ForceKill,
+                                cx,
+                            );
+                        }),
+                    ));
+                (216.0, "プロセス操作メニュー", items)
+            }
+        };
+
+        let clamped = clamp_menu_position(
+            menu.position,
+            window.viewport_size(),
+            CONTEXT_MENU_WIDTH,
+            estimated_height,
+        );
+
+        Some(
+            div()
+                .id("context-menu-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.dismiss_context_menu(cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.dismiss_context_menu(cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .id("context-menu")
+                        .role(Role::Menu)
+                        .aria_label(aria_label)
+                        .absolute()
+                        .left(clamped.x)
+                        .top(clamped.y)
+                        .w(px(CONTEXT_MENU_WIDTH))
+                        .p_1()
+                        .rounded_md()
+                        .bg(rgb(menu_bg))
+                        .border_1()
+                        .border_color(rgb(menu_border))
+                        .shadow_lg()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_this, _event, _window, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|_this, _event, _window, cx| {
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .child(items_box),
+                ),
+        )
+    }
 }
 
 // ------------------------------------------------------- IME / text input
@@ -3102,10 +3748,12 @@ impl Render for TaskManagerApp {
         let layout = responsive_layout(f32::from(window.viewport_size().width));
         let summary = self.summary();
         let top = self.top_bar(&summary, cx);
+        let tabs = self.tab_bar(cx);
         let overview = self.overview(&summary, layout);
         let toolbar = self.toolbar(&summary, layout, cx);
         let main = self.main_area(layout, cx);
         let status = self.status_bar(&summary);
+        let context_menu = self.context_menu_overlay(window, cx);
         let modal = match self.active_modal() {
             Some(ActiveModal::ConfirmKill) => self.kill_dialog(cx),
             Some(ActiveModal::Settings) => self.settings_overlay(cx),
@@ -3126,10 +3774,12 @@ impl Render for TaskManagerApp {
             .bg(rgb(palette().base))
             .text_color(rgb(palette().text))
             .child(top)
+            .child(tabs)
             .child(overview)
             .child(toolbar)
             .child(main)
             .child(status)
+            .children(context_menu)
             .children(modal)
     }
 }
@@ -3362,6 +4012,61 @@ enum KeyAction {
     FocusNextRegion,
     /// Shift+Tab: cycle keyboard focus backward across major regions.
     FocusPrevRegion,
+    NewTab,
+    CloseTab,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ContextMenuTarget {
+    Tab {
+        index: usize,
+    },
+    Process {
+        key: ProcessKey,
+        pid: u32,
+        name: String,
+        command: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct ContextMenuState {
+    target: ContextMenuTarget,
+    position: Point<Pixels>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabContextAction {
+    Duplicate,
+    Close,
+    CloseOthers,
+    CloseRight,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessContextAction {
+    ShowDetails,
+    CopyPid,
+    CopyName,
+    CopyCommand,
+    Terminate,
+    ForceKill,
+}
+
+/// Clamps a floating context menu position so it stays inside the viewport.
+fn clamp_menu_position(
+    pos: Point<Pixels>,
+    viewport: Size<Pixels>,
+    menu_width: f32,
+    menu_height: f32,
+) -> Point<Pixels> {
+    let max_x =
+        (f32::from(viewport.width) - menu_width - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+    let max_y =
+        (f32::from(viewport.height) - menu_height - CONTEXT_MENU_MARGIN).max(CONTEXT_MENU_MARGIN);
+    let x = f32::from(pos.x).clamp(CONTEXT_MENU_MARGIN, max_x);
+    let y = f32::from(pos.y).clamp(CONTEXT_MENU_MARGIN, max_y);
+    point(px(x), px(y))
 }
 
 /// Single active modal overlay for the native shell.
@@ -3484,6 +4189,8 @@ fn key_action(
         (true, "f") => Some(KeyAction::BeginFilter),
         (true, "k") => Some(KeyAction::RequestTerminate),
         (true, ",") => Some(KeyAction::ShowSettings),
+        (true, "t") => Some(KeyAction::NewTab),
+        (true, "w") => Some(KeyAction::CloseTab),
         (false, "up") => Some(KeyAction::SelectRelative(-1)),
         (false, "down") => Some(KeyAction::SelectRelative(1)),
         (false, "left") => Some(KeyAction::CollapseTreeNode),
@@ -3566,14 +4273,14 @@ mod tests {
     // were imported here.
     use super::{
         accepts_filter_text_input, cached_redaction_env, cached_summary, cgroup_group_text,
-        dialog_command, finish_settings_commit, init_native_visibility, key_action,
-        power_summary_text, redact_text, resolve_active_modal, resolve_redaction_env,
+        clamp_menu_position, dialog_command, finish_settings_commit, init_native_visibility,
+        key_action, power_summary_text, redact_text, resolve_active_modal, resolve_redaction_env,
         responsive_layout, settings_modal_action, signal_enabled, startup_window_visibility,
         ActiveModal, BackendInit, FocusRegion, KeyAction, SettingsModalAction, SettingsSnapshot,
-        SummaryCache, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
-        NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+        SummaryCache, CONTEXT_MENU_MARGIN, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH,
+        NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
     };
-    use gpui_kit::Modifiers;
+    use gpui_kit::{point, px, size, Modifiers};
     use std::sync::Arc;
     use std::time::Duration;
     use tm_core::demo::DemoProbe;
@@ -4545,6 +5252,40 @@ mod tests {
         assert!(!status_uses_pill(ProcessStatus::Sleeping));
         assert!(!status_uses_pill(ProcessStatus::Idle));
         assert!(!status_uses_pill(ProcessStatus::Unknown));
+    }
+
+    #[test]
+    fn clamp_menu_position_keeps_menu_inside_viewport() {
+        let viewport = size(px(800.0), px(600.0));
+        let clamped = clamp_menu_position(point(px(760.0), px(580.0)), viewport, 216.0, 180.0);
+        assert_eq!(f32::from(clamped.x), 800.0 - 216.0 - CONTEXT_MENU_MARGIN);
+        assert_eq!(f32::from(clamped.y), 600.0 - 180.0 - CONTEXT_MENU_MARGIN);
+
+        let top_left = clamp_menu_position(point(px(-20.0), px(0.0)), viewport, 216.0, 180.0);
+        assert_eq!(f32::from(top_left.x), CONTEXT_MENU_MARGIN);
+        assert_eq!(f32::from(top_left.y), CONTEXT_MENU_MARGIN);
+    }
+
+    #[test]
+    fn ctrl_and_cmd_t_and_w_map_to_tab_actions() {
+        assert_eq!(
+            key_action("t", ctrl(), false, false),
+            Some(KeyAction::NewTab)
+        );
+        assert_eq!(
+            key_action("t", cmd(), false, false),
+            Some(KeyAction::NewTab)
+        );
+        assert_eq!(
+            key_action("w", ctrl(), false, false),
+            Some(KeyAction::CloseTab)
+        );
+        assert_eq!(
+            key_action("w", cmd(), false, false),
+            Some(KeyAction::CloseTab)
+        );
+        assert_eq!(key_action("t", ctrl(), true, false), None);
+        assert_eq!(key_action("w", ctrl(), true, false), None);
     }
 
     #[test]
