@@ -1178,4 +1178,23 @@ fn collect_table_totals_ignores_tree_collapse_when_unfiltered() {
     assert!(is_filtered);
     assert_eq!(visible, 2);
     assert_eq!(total, 2);
+
+    // Active filter + collapsed tree: sums only the displayed parent row and labels it (1/2).
+    dashboard.apply(Command::SetTreeView(true));
+    let (is_filtered, visible, total, app, bg) =
+        super::processes::collect_table_totals(&dashboard, &mut icon_cache).expect("totals");
+    assert!(is_filtered);
+    assert_eq!(visible, 1);
+    assert_eq!(total, 2);
+    assert!(((app.cpu_percent + bg.cpu_percent) - 10.0).abs() < 1e-4);
+    assert_eq!(app.memory_bytes + bg.memory_bytes, 1_000);
+    assert_eq!(app.threads + bg.threads, 2);
+    let label = super::processes::format_table_totals_label(
+        is_filtered,
+        visible,
+        total,
+        app.cpu_percent,
+        bg.cpu_percent,
+    );
+    assert!(label.starts_with("絞り込み合計 (1/2)"));
 }
