@@ -653,10 +653,14 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
     ];
     if CHILD_CMD_FLAGS.iter().any(|flag| {
         cmd_l.split_whitespace().any(|tok| {
-            tok == *flag
-                || tok
-                    .strip_prefix(flag)
-                    .is_some_and(|rest| rest.starts_with('='))
+            if flag.ends_with('=') {
+                tok.starts_with(flag)
+            } else {
+                tok == *flag
+                    || tok
+                        .strip_prefix(flag)
+                        .is_some_and(|rest| rest.starts_with('='))
+            }
         })
     }) {
         return true;
