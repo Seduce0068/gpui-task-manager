@@ -1069,6 +1069,20 @@ Categories=Network;WebBrowser;
             .is_foreground_app());
         assert!(!index.resolve("[kworker/0:1]", "").is_foreground_app());
 
+        // Flags ending with '=' keep prefix matching, while bare flags match exact or flag=value.
+        assert!(!index
+            .resolve(
+                "chrome",
+                "/opt/google/chrome/chrome --utility-sub-type=network.mojom.NetworkService"
+            )
+            .is_foreground_app());
+        assert!(!index
+            .resolve("firefox", "/usr/lib/firefox/firefox --headless=new")
+            .is_foreground_app());
+        assert!(index
+            .resolve("firefox", "/usr/lib/firefox/firefox --daemonize-disabled")
+            .is_foreground_app());
+
         // Terminal emulator itself remains a foreground app.
         assert!(index
             .resolve("alacritty", "/usr/bin/alacritty")

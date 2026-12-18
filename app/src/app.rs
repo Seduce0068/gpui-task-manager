@@ -7039,4 +7039,29 @@ mod tests {
         assert!(!is_numeric_column(SortKey::Status));
         assert!(!is_numeric_column(SortKey::VirtualMemory));
     }
+
+    #[test]
+    fn total_disk_io_rates_deduplicates_shared_block_devices() {
+        use crate::app::total_disk_io_rates;
+        use tm_core::DiskUsageSnapshot;
+
+        let mk = |mount: &str, r: u64, w: u64, dev: Option<&str>| DiskUsageSnapshot {
+            mount_point: mount.to_string(),
+            total_bytes: 1_000,
+            available_bytes: 500,
+            used_bytes: 500,
+            read_bytes_per_sec: r,
+            written_bytes_per_sec: w,
+            device_name: dev.map(ToOwned::to_owned),
+        };
+
+        let disks = vec![
+            mk("/", 100, 20, Some("nvme0n1p2")),
+            mk("/home", 100, 20, Some("nvme0n1p2")),
+            mk("/data", 40, 10, Some("nvme0n1p3")),
+            mk("/tmp", 5, 1, None),
+            mk("/var/tmp", 3, 2, None),
+        ];
+        assert_eq!(total_disk_io_rates(&disks), (148, 33));
+    }
 }
