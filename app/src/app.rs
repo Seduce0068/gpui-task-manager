@@ -25,7 +25,10 @@ use tm_viewmodel::{
 use crate::app_icons::{AppIconCache, AppIconCategory};
 use crate::settings::Settings;
 use crate::theme::*;
-use crate::ui::{action_button, card, kv, metric_bar, pill, section_title, sparkline};
+use crate::ui::{
+    action_button, card, kv, metric_bar, pie_chart_with_legend, pill, section_title, sparkline,
+    PieSlice,
+};
 use crate::updater::{self, UpdateStatus};
 
 const COL_CPU: f32 = 76.0;
@@ -183,11 +186,61 @@ struct SummaryCache {
     summary: Arc<Summary>,
 }
 
-/// Row rendered inside the virtualised process table.
+/// Overview visualisation style selectable from the top bar and settings modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChartStyle {
+    /// Traditional time-series sparklines and per-core bar meters.
+    Bar,
+    /// Donut pie charts showing current resource breakdowns.
+    Pie,
+}
+
+impl ChartStyle {
+    const fn toggle(self) -> Self {
+        match self {
+            Self::Bar => Self::Pie,
+            Self::Pie => Self::Bar,
+        }
+    }
+
+    const fn button_label(self) -> &'static str {
+        match self {
+            Self::Bar => "棒グラフ",
+            Self::Pie => "円グラフ",
+        }
+    }
+}
+
+/// Aggregated resource totals for a process group (Applications or Background).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct GroupTotals {
+    count: usize,
+    cpu_percent: f32,
+    memory_bytes: u64,
+    threads: u32,
+}
+
+impl GroupTotals {
+    fn add_process(&mut self, cpu_percent: f32, memory_bytes: u64, threads: Option<u32>) {
+        self.count += 1;
+        if cpu_percent.is_finite() && cpu_percent > 0.0 {
+            self.cpu_percent += cpu_percent;
+        }
+        self.memory_bytes = self.memory_bytes.saturating_add(memory_bytes);
+        self.threads = self.threads.saturating_add(threads.unwrap_or(0));
+    }
+}
+
+/// Row rendered inside the virtualised process table.
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum DisplayRow {
-    GroupHeader { label: &'static str, count: usize },
-    Process { visible_index: usize },
+    GroupHeader {
+        label: &'static str,
+        totals: GroupTotals,
+    },
+    Process {
+        visible_index: usize,
+    },
 }
 
 /// Snapshot of presentation settings captured when the Settings modal opens.
@@ -202,6 +255,7 @@ struct SettingsSnapshot {
     tree_view: bool,
     show_app_icons: bool,
     group_by_type: bool,
+    chart_style: ChartStyle,
 }
 
 impl SettingsSnapshot {
@@ -214,6 +268,7 @@ impl SettingsSnapshot {
             tree_view: defaults.tree_view,
             show_app_icons: true,
             group_by_type: true,
+            chart_style: ChartStyle::Bar,
         }
     }
 
@@ -222,6 +277,7 @@ impl SettingsSnapshot {
         theme: tm_viewmodel::Theme,
         show_app_icons: bool,
         group_by_type: bool,
+        chart_style: ChartStyle,
     ) -> Self {
         Self {
             theme,
@@ -230,6 +286,7 @@ impl SettingsSnapshot {
             tree_view: dashboard.tree_view(),
             show_app_icons,
             group_by_type,
+            chart_style,
         }
     }
 
@@ -273,6 +330,7 @@ pub struct TaskManagerApp {
     app_icon_cache: AppIconCache,
     show_app_icons: bool,
     group_by_type: bool,
+    chart_style: ChartStyle,
     update_status: UpdateStatus,
     focus_region: FocusRegion,
     scroll_handle: UniformListScrollHandle,
@@ -382,6 +440,7 @@ impl TaskManagerApp {
             app_icon_cache: AppIconCache::from_system_env(),
             show_app_icons: true,
             group_by_type: true,
+            chart_style: ChartStyle::Bar,
             update_status: UpdateStatus::Idle,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
@@ -626,6 +685,7 @@ impl TaskManagerApp {
                 crate::theme::theme(),
                 self.show_app_icons,
                 self.group_by_type,
+                self.chart_style,
             ));
             cx.notify();
         }
@@ -654,6 +714,7 @@ impl TaskManagerApp {
             let restored_theme = snapshot.apply_to_dashboard(&mut self.dashboard);
             self.show_app_icons = snapshot.show_app_icons;
             self.group_by_type = snapshot.group_by_type;
+            self.chart_style = snapshot.chart_style;
             crate::theme::set_theme(restored_theme);
             if !self.dashboard.details_visible() && self.focus_region == FocusRegion::Details {
                 self.focus_region = FocusRegion::Table;
@@ -670,6 +731,7 @@ impl TaskManagerApp {
             let theme = defaults.apply_to_dashboard(&mut self.dashboard);
             self.show_app_icons = defaults.show_app_icons;
             self.group_by_type = defaults.group_by_type;
+            self.chart_style = defaults.chart_style;
             crate::theme::set_theme(theme);
             cx.notify();
         }
@@ -1304,6 +1366,21 @@ impl TaskManagerApp {
                         }),
                     ))
                     .child(action_button(
+                        "toggle-chart-style",
+                        self.chart_style.button_label(),
+                        if self.chart_style == ChartStyle::Pie {
+                            palette().blue
+                        } else {
+                            palette().surface_hi
+                        },
+                        true,
+                        cx.listener(|this, _event, window, cx| {
+                            this.focus_handle.focus(window, cx);
+                            this.chart_style = this.chart_style.toggle();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(action_button(
                         "toggle-details",
                         "詳細",
                         palette().surface_hi,
@@ -1527,7 +1604,43 @@ impl TaskManagerApp {
         )
     }
 
-    fn overview(&self, summary: &Summary, layout: ResponsiveLayout) -> Div {
+    fn compute_group_totals(&mut self) -> (GroupTotals, GroupTotals) {
+        let mut app_totals = GroupTotals::default();
+        let mut bg_totals = GroupTotals::default();
+        let visible_count = self.dashboard.visible_count();
+        for visible_index in 0..visible_count {
+            let Some((name, command, cpu_percent, memory_bytes, threads)) =
+                self.dashboard.snapshot().and_then(|snap| {
+                    let row_index = *self.dashboard.visible_indices().get(visible_index)?;
+                    let proc = snap.processes.get(row_index)?;
+                    Some((
+                        proc.name.clone(),
+                        proc.command.clone(),
+                        proc.cpu_percent,
+                        proc.memory_bytes,
+                        proc.threads,
+                    ))
+                })
+            else {
+                continue;
+            };
+            let is_app = self
+                .app_icon_cache
+                .lookup(&name, &command)
+                .is_foreground_app();
+            if is_app {
+                app_totals.add_process(cpu_percent, memory_bytes, threads);
+            } else {
+                bg_totals.add_process(cpu_percent, memory_bytes, threads);
+            }
+        }
+        (app_totals, bg_totals)
+    }
+
+    fn overview(&mut self, summary: &Summary, layout: ResponsiveLayout) -> Div {
+        if self.chart_style == ChartStyle::Pie {
+            return self.overview_pie(summary, layout);
+        }
         let max_rate = summary
             .rx_history
             .iter()
@@ -1820,6 +1933,226 @@ impl TaskManagerApp {
             }
         }
 
+        let system_card = card("システム", palette().green, system_body)
+            .h(px(OVERVIEW_CARD_HEIGHT))
+            .flex_1()
+            .min_w_0();
+
+        if layout.overview_columns <= 2 {
+            v_flex()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(cpu_card)
+                        .child(memory_card),
+                )
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_start()
+                        .child(network_card)
+                        .child(system_card),
+                )
+        } else {
+            h_flex().gap_3().px_4().py_3().items_start().children(vec![
+                cpu_card,
+                memory_card,
+                network_card,
+                system_card,
+            ])
+        }
+    }
+
+    fn overview_pie(&mut self, summary: &Summary, layout: ResponsiveLayout) -> Div {
+        let (app_totals, bg_totals) = self.compute_group_totals();
+        let max_rate = summary
+            .rx_history
+            .iter()
+            .chain(summary.tx_history.iter())
+            .copied()
+            .fold(1_024.0f32, f32::max);
+        let frequency = summary
+            .frequency_mhz
+            .map(|mhz| format!(" / {:.2} GHz", mhz as f32 / 1_000.0))
+            .unwrap_or_default();
+
+        let idle_cpu = (100.0 - summary.cpu_total).max(0.0);
+        let cpu_slices = vec![
+            PieSlice {
+                label: "アプリ".into(),
+                value_text: format::format_cpu_percent(app_totals.cpu_percent).into(),
+                value: app_totals.cpu_percent,
+                color: palette().blue,
+            },
+            PieSlice {
+                label: "バック".into(),
+                value_text: format::format_cpu_percent(bg_totals.cpu_percent).into(),
+                value: bg_totals.cpu_percent,
+                color: palette().mauve,
+            },
+            PieSlice {
+                label: "アイドル".into(),
+                value_text: format::format_percent(idle_cpu).into(),
+                value: idle_cpu,
+                color: palette().surface_hi,
+            },
+        ];
+        let cpu_card = card(
+            "CPU",
+            palette().blue,
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &cpu_slices,
+                    76.0,
+                    format::format_percent(summary.cpu_total),
+                    usage_color(summary.cpu_total),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(format!(
+                            "{} コア{} · Load {}",
+                            summary.cores.len(),
+                            frequency,
+                            format::format_load_average(summary.load)
+                        )),
+                ),
+        )
+        .h(px(OVERVIEW_CARD_HEIGHT))
+        .flex_1()
+        .min_w_0();
+
+        let free_mem = summary.mem_total.saturating_sub(summary.mem_used);
+        let mem_slices = vec![
+            PieSlice {
+                label: "アプリ".into(),
+                value_text: format::format_bytes(app_totals.memory_bytes).into(),
+                value: app_totals.memory_bytes as f32,
+                color: palette().mauve,
+            },
+            PieSlice {
+                label: "バック".into(),
+                value_text: format::format_bytes(bg_totals.memory_bytes).into(),
+                value: bg_totals.memory_bytes as f32,
+                color: palette().blue,
+            },
+            PieSlice {
+                label: "空き".into(),
+                value_text: format::format_bytes(free_mem).into(),
+                value: free_mem as f32,
+                color: palette().surface_hi,
+            },
+        ];
+        let memory_card = card(
+            "メモリ",
+            palette().mauve,
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &mem_slices,
+                    76.0,
+                    format::format_percent(summary.mem_percent),
+                    usage_color(summary.mem_percent),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(format!(
+                            "スワップ {} ({})",
+                            format::format_used_of_total(summary.swap_used, summary.swap_total),
+                            format::format_percent(summary.swap_percent)
+                        )),
+                ),
+        )
+        .h(px(OVERVIEW_CARD_HEIGHT))
+        .flex_1()
+        .min_w_0();
+
+        let total_net = summary.rx_rate.saturating_add(summary.tx_rate);
+        let net_slices = vec![
+            PieSlice {
+                label: "受信".into(),
+                value_text: format::format_rate(summary.rx_rate).into(),
+                value: summary.rx_rate as f32,
+                color: palette().teal,
+            },
+            PieSlice {
+                label: "送信".into(),
+                value_text: format::format_rate(summary.tx_rate).into(),
+                value: summary.tx_rate as f32,
+                color: palette().peach,
+            },
+        ];
+        let network_card = card(
+            "ネットワーク",
+            palette().teal,
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &net_slices,
+                    76.0,
+                    format::format_rate(total_net),
+                    palette().teal,
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(format!(
+                            "スケール上限 {}",
+                            format::format_rate(max_rate as u64)
+                        )),
+                ),
+        )
+        .h(px(OVERVIEW_CARD_HEIGHT))
+        .flex_1()
+        .min_w_0();
+
+        let mut system_body = v_flex().gap_2();
+        if let Some(disk) = summary.disks.first() {
+            let free_pct = (100.0 - disk.percent).max(0.0);
+            let disk_slices = vec![
+                PieSlice {
+                    label: disk.mount.clone().into(),
+                    value_text: format!("{:.0}%", disk.percent).into(),
+                    value: disk.percent,
+                    color: usage_color(disk.percent),
+                },
+                PieSlice {
+                    label: "空き".into(),
+                    value_text: format!("{free_pct:.0}%").into(),
+                    value: free_pct,
+                    color: palette().surface_hi,
+                },
+            ];
+            system_body = system_body.child(pie_chart_with_legend(
+                &disk_slices,
+                72.0,
+                format!("{:.0}%", disk.percent),
+                usage_color(disk.percent),
+            ));
+        }
+        system_body = system_body.child(
+            div()
+                .text_xs()
+                .truncate()
+                .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                .child(format!(
+                    "稼働 {} · {} プロセス",
+                    format::format_duration(summary.uptime_secs),
+                    format::format_count(summary.process_count)
+                )),
+        );
         let system_card = card("システム", palette().green, system_body)
             .h(px(OVERVIEW_CARD_HEIGHT))
             .flex_1()
@@ -2158,32 +2491,44 @@ impl TaskManagerApp {
         }
         let mut apps = Vec::new();
         let mut background = Vec::new();
+        let mut app_totals = GroupTotals::default();
+        let mut bg_totals = GroupTotals::default();
         for visible_index in 0..visible_count {
-            let is_app = self
-                .dashboard
-                .snapshot()
-                .and_then(|snap| {
-                    let row_index = *self.dashboard.visible_indices().get(visible_index)?;
-                    let proc = snap.processes.get(row_index)?;
-                    Some((proc.name.clone(), proc.command.clone()))
-                })
-                .map(|(name, command)| {
+            let proc_info = self.dashboard.snapshot().and_then(|snap| {
+                let row_index = *self.dashboard.visible_indices().get(visible_index)?;
+                let proc = snap.processes.get(row_index)?;
+                Some((
+                    proc.name.clone(),
+                    proc.command.clone(),
+                    proc.cpu_percent,
+                    proc.memory_bytes,
+                    proc.threads,
+                ))
+            });
+            let (is_app, cpu_percent, memory_bytes, threads) = match proc_info {
+                Some((name, command, cpu, mem, threads)) => (
                     self.app_icon_cache
                         .lookup(&name, &command)
-                        .is_foreground_app()
-                })
-                .unwrap_or(false);
+                        .is_foreground_app(),
+                    cpu,
+                    mem,
+                    threads,
+                ),
+                None => (false, 0.0, 0, None),
+            };
             if is_app {
                 apps.push(visible_index);
+                app_totals.add_process(cpu_percent, memory_bytes, threads);
             } else {
                 background.push(visible_index);
+                bg_totals.add_process(cpu_percent, memory_bytes, threads);
             }
         }
         let mut rows = Vec::with_capacity(visible_count + 2);
         if !apps.is_empty() {
             rows.push(DisplayRow::GroupHeader {
                 label: "アプリケーション",
-                count: apps.len(),
+                totals: app_totals,
             });
             rows.extend(
                 apps.into_iter()
@@ -2193,7 +2538,7 @@ impl TaskManagerApp {
         if !background.is_empty() {
             rows.push(DisplayRow::GroupHeader {
                 label: "バックグラウンド プロセス",
-                count: background.len(),
+                totals: bg_totals,
             });
             rows.extend(
                 background
@@ -2219,23 +2564,68 @@ impl TaskManagerApp {
             .unwrap_or(target_visible_index)
     }
 
-    fn process_group_header(&self, label: &'static str, count: usize) -> AnyElement {
+    fn process_group_header(&self, label: &'static str, totals: GroupTotals) -> AnyElement {
+        let header_bg = palette().mantle;
+        let label_fg = on_fill_text_color(palette().blue, header_bg);
+        let value_fg = on_fill_text_color(palette().text, header_bg);
+        let muted_fg = on_fill_text_color(palette().muted, header_bg);
         div()
             .w_full()
             .h(px(ROW_HEIGHT))
             .px_3()
             .flex()
             .items_center()
-            .justify_between()
-            .bg(rgb(palette().mantle))
+            .gap_2()
+            .bg(rgb(header_bg))
             .border_b_1()
             .border_color(rgb(palette().surface))
             .child(
                 div()
+                    .flex_1()
+                    .min_w(px(200.0))
+                    .truncate()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(palette().blue))
-                    .child(format!("{label} ({count})")),
+                    .text_color(rgb(label_fg))
+                    .child(format!("{label} ({})", totals.count)),
+            )
+            .child(
+                div()
+                    .w(px(COL_CPU))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(value_fg))
+                    .child(format::format_cpu_percent(totals.cpu_percent)),
+            )
+            .child(
+                div()
+                    .w(px(COL_MEMORY))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(value_fg))
+                    .child(format::format_bytes(totals.memory_bytes)),
+            )
+            .child(div().w(px(COL_PID)).px_1())
+            .child(div().w(px(COL_USER)))
+            .child(div().w(px(COL_STATUS)))
+            .child(
+                div()
+                    .w(px(COL_THREADS))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .text_xs()
+                    .text_color(rgb(muted_fg))
+                    .child(totals.threads.to_string()),
             )
             .into_any_element()
     }
@@ -2251,8 +2641,8 @@ impl TaskManagerApp {
                 move |this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
                     range
                         .filter_map(|index| match display_rows.get(index).copied()? {
-                            DisplayRow::GroupHeader { label, count } => {
-                                Some(this.process_group_header(label, count))
+                            DisplayRow::GroupHeader { label, totals } => {
+                                Some(this.process_group_header(label, totals))
                             }
                             DisplayRow::Process { visible_index } => {
                                 this.process_row(visible_index, cx)
@@ -3241,6 +3631,7 @@ impl TaskManagerApp {
         let tree_view = self.dashboard.tree_view();
         let show_app_icons = self.show_app_icons;
         let group_by_type = self.group_by_type;
+        let chart_style = self.chart_style;
         let update_status = self.update_status.clone();
 
         let mut theme_rows: Vec<Div> = Vec::new();
@@ -3579,6 +3970,38 @@ impl TaskManagerApp {
                                             cx.listener(|this, _event, window, cx| {
                                                 this.focus_handle.focus(window, cx);
                                                 this.group_by_type = !this.group_by_type;
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .bg(rgb(palette().base))
+                                        .border_1()
+                                        .border_color(rgb(palette().surface))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(palette().text))
+                                                .child("概要グラフ表示形式 (セッション内)"),
+                                        )
+                                        .child(action_button(
+                                            "settings-toggle-chart-style",
+                                            chart_style.button_label(),
+                                            if chart_style == ChartStyle::Pie {
+                                                palette().blue
+                                            } else {
+                                                palette().surface_hi
+                                            },
+                                            true,
+                                            cx.listener(|this, _event, window, cx| {
+                                                this.focus_handle.focus(window, cx);
+                                                this.chart_style = this.chart_style.toggle();
                                                 cx.notify();
                                             }),
                                         )),
@@ -4674,9 +5097,10 @@ mod tests {
         clamp_menu_position, dialog_command, finish_settings_commit, init_native_visibility,
         key_action, power_summary_text, redact_text, resolve_active_modal, resolve_redaction_env,
         responsive_layout, settings_modal_action, signal_enabled, startup_window_visibility,
-        ActiveModal, BackendInit, FocusRegion, KeyAction, SettingsModalAction, SettingsSnapshot,
-        SummaryCache, CONTEXT_MENU_MARGIN, DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH,
-        NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+        ActiveModal, BackendInit, ChartStyle, FocusRegion, GroupTotals, KeyAction,
+        SettingsModalAction, SettingsSnapshot, SummaryCache, CONTEXT_MENU_MARGIN, DETAILS_WIDTH,
+        FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH,
+        OVERVIEW_CARD_HEIGHT,
     };
     use gpui_kit::{point, px, size, Modifiers};
     use std::sync::Arc;
@@ -5439,11 +5863,17 @@ mod tests {
         let _ = dashboard.apply(Command::SetDetailsVisible(false));
         let _ = dashboard.apply(Command::SetTreeView(true));
 
-        let snapshot =
-            SettingsSnapshot::capture(&dashboard, tm_viewmodel::Theme::Nord, false, false);
+        let snapshot = SettingsSnapshot::capture(
+            &dashboard,
+            tm_viewmodel::Theme::Nord,
+            false,
+            false,
+            ChartStyle::Pie,
+        );
         assert_eq!(snapshot.theme, tm_viewmodel::Theme::Nord);
         assert!(!snapshot.show_app_icons);
         assert!(!snapshot.group_by_type);
+        assert_eq!(snapshot.chart_style, ChartStyle::Pie);
         assert_eq!(snapshot.interval, Duration::from_millis(2_000));
         assert!(!snapshot.details_visible);
         assert!(snapshot.tree_view);
@@ -5457,6 +5887,15 @@ mod tests {
         assert!(!dashboard.tree_view());
         assert!(defaults.show_app_icons);
         assert!(defaults.group_by_type);
+        assert_eq!(defaults.chart_style, ChartStyle::Bar);
+
+        let mut totals = GroupTotals::default();
+        totals.add_process(12.5, 1024, Some(4));
+        totals.add_process(f32::NAN, 2048, None);
+        assert_eq!(totals.count, 2);
+        assert!((totals.cpu_percent - 12.5).abs() < 1e-4);
+        assert_eq!(totals.memory_bytes, 3072);
+        assert_eq!(totals.threads, 4);
 
         // Cancel restores the exact pre-modal snapshot.
         let restored_theme = snapshot.apply_to_dashboard(&mut dashboard);
