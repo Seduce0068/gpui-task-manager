@@ -1204,8 +1204,62 @@ fn collect_table_totals_respects_visibility_and_filter_state() {
     assert_eq!(breakdown, "アプリ 0.0% / バック 10.0%");
 }
 
-#[::core::prelude::v1::test]
+#[test]
 fn display_options_are_persisted_and_restored() {
+    // 1. SettingsSnapshot defaults must match Settings::default() for all display options.
+    let default_settings = crate::settings::Settings::default();
+    let default_snapshot = super::SettingsSnapshot::defaults();
+    assert_eq!(
+        default_snapshot.show_app_icons,
+        default_settings.show_app_icons
+    );
+    assert_eq!(
+        default_snapshot.group_by_type,
+        default_settings.group_by_type
+    );
+    assert_eq!(default_snapshot.chart_style, default_settings.chart_style);
+
+    // 2. Non-default display options captured by build_settings survive save_to -> load_from.
+    let mut dashboard = Dashboard::new(PlatformInfo::native("Linux"), Duration::from_secs(2));
+    let _ = dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
+    let _ = dashboard.apply(Command::SetDetailsVisible(false));
+    let _ = dashboard.apply(Command::SetTreeView(true));
+
+    let snapshot = super::SettingsSnapshot::capture(
+        &dashboard,
+        tm_viewmodel::Theme::Light,
+        false,
+        false,
+        ChartStyle::Pie,
+    );
+    assert!(!snapshot.show_app_icons);
+    assert!(!snapshot.group_by_type);
+    assert_eq!(snapshot.chart_style, ChartStyle::Pie);
+
+    let built = super::actions::build_settings(
+        &dashboard,
+        snapshot.theme,
+        snapshot.show_app_icons,
+        snapshot.group_by_type,
+        snapshot.chart_style,
+    );
+    let temp_path = std::env::temp_dir().join(format!(
+        "gpui-tm-display-options-{}.json",
+        std::process::id()
+    ));
+    crate::settings::save_to(&temp_path, &built).expect("save_to");
+    let reloaded = crate::settings::load_from(&temp_path).expect("load_from");
+    let _ = std::fs::remove_file(&temp_path);
+
+    assert_eq!(reloaded.interval_ms, 2_000);
+    assert!(!reloaded.details_visible);
+    assert!(reloaded.tree_view);
+    assert_eq!(reloaded.theme, tm_viewmodel::Theme::Light);
+    assert!(!reloaded.show_app_icons);
+    assert!(!reloaded.group_by_type);
+    assert_eq!(reloaded.chart_style, ChartStyle::Pie);
+
+    // 3. UI wiring regression guards: top-bar chart toggle persists and modal labels drop session-only wording.
     let render_src = include_str!("render.rs");
     let toggle_block = render_src
         .split("\"toggle-chart-style\"")
@@ -1218,11 +1272,6 @@ fn display_options_are_persisted_and_restored() {
         toggle_block.contains("this.save_settings()"),
         "top bar chart style toggle must persist settings: {toggle_block}"
     );
-
-    let runtime_src = include_str!("runtime.rs");
-    assert!(runtime_src.contains("show_app_icons: settings.show_app_icons"));
-    assert!(runtime_src.contains("group_by_type: settings.group_by_type"));
-    assert!(runtime_src.contains("chart_style: settings.chart_style"));
 
     let overlays_src = include_str!("overlays.rs");
     assert!(

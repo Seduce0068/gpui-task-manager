@@ -58,6 +58,7 @@ impl TaskManagerApp {
             last_export: None,
             row_menu: None,
             menu_proof: MenuProof::None,
+            preserved_settings: tm_viewmodel::Settings::default(),
         };
         // Align the dashboard with the window's already-normalised visibility
         // before any sampler / DOM proof work starts (R3 web wiring).
@@ -277,6 +278,7 @@ impl TaskManagerApp {
     /// 保存対象は表示設定だけで、プロセス情報・フィルタ・トークンは含まない。
     pub(super) fn restore_settings(&mut self) {
         let (settings, notice) = crate::settings::load_with_notice();
+        self.preserved_settings = settings.clone();
         if let Some(notice) = notice {
             self.dashboard.set_persistent_status(notice.text);
         }
@@ -299,15 +301,7 @@ impl TaskManagerApp {
 
     /// 表示設定だけを `localStorage` に保存する。
     pub(super) fn persist_settings(&self) {
-        let settings = tm_viewmodel::Settings {
-            version: tm_viewmodel::SETTINGS_VERSION,
-            interval_ms: self.dashboard.interval().as_millis() as u64,
-            sort: self.dashboard.sort_spec(),
-            details_visible: self.dashboard.details_visible(),
-            tree_view: self.dashboard.tree_view(),
-            theme: theme(),
-            ..tm_viewmodel::Settings::default()
-        };
+        let settings = build_persisted_settings(&self.dashboard, theme(), &self.preserved_settings);
         match crate::settings::save(&settings) {
             Ok(()) => {
                 if crate::settings::take_save_conflict() {
@@ -381,6 +375,26 @@ impl TaskManagerApp {
                 this.export_snapshot(format, cx);
             }))
             .child(format.label())
+    }
+}
+
+/// Builds the `Settings` value written by the browser shell while preserving
+/// native-only display options loaded from storage.
+pub(super) fn build_persisted_settings(
+    dashboard: &Dashboard,
+    theme: tm_viewmodel::Theme,
+    preserved: &tm_viewmodel::Settings,
+) -> tm_viewmodel::Settings {
+    tm_viewmodel::Settings {
+        version: tm_viewmodel::SETTINGS_VERSION,
+        interval_ms: dashboard.interval().as_millis() as u64,
+        sort: dashboard.sort_spec(),
+        details_visible: dashboard.details_visible(),
+        tree_view: dashboard.tree_view(),
+        theme,
+        show_app_icons: preserved.show_app_icons,
+        group_by_type: preserved.group_by_type,
+        chart_style: preserved.chart_style,
     }
 }
 

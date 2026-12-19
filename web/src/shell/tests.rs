@@ -945,3 +945,45 @@ fn web_header_is_responsive_and_menu_item_restores_focus() {
         "row context menu actions must restore keyboard focus"
     );
 }
+
+#[test]
+fn persist_settings_preserves_loaded_display_options_when_saving_other_fields() {
+    let stored = r#"{"version":2,"interval_ms":1000,"theme":"Dark","show_app_icons":false,"group_by_type":false,"chart_style":"Pie"}"#;
+    let loaded = crate::settings::parse_document(stored).expect("parse stored settings");
+    assert!(!loaded.settings.show_app_icons);
+    assert!(!loaded.settings.group_by_type);
+    assert_eq!(loaded.settings.chart_style, tm_viewmodel::ChartStyle::Pie);
+
+    let mut dashboard = Dashboard::new(PlatformInfo::native_read_only("Linux"), DEFAULT_REFRESH_INTERVAL);
+    for command in [
+        Command::SetInterval(Duration::from_millis(loaded.settings.interval_ms)),
+        Command::SetSortSpec(loaded.settings.sort),
+        Command::SetDetailsVisible(loaded.settings.details_visible),
+        Command::SetTreeView(loaded.settings.tree_view),
+    ] {
+        let _ = dashboard.apply(command);
+    }
+
+    // User changes interval and theme in the Web shell without touching native-only display options.
+    let _ = dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
+    let to_save = build_persisted_settings(&dashboard, tm_viewmodel::Theme::Light, &loaded.settings);
+    let merged = crate::settings::merged_for_save_inner(&to_save, Some(stored), Some(&loaded.raw));
+
+    assert_eq!(merged.get("interval_ms"), Some(&serde_json::json!(2_000)));
+    assert_eq!(merged.get("theme"), Some(&serde_json::json!("Light")));
+    assert_eq!(merged.get("show_app_icons"), Some(&serde_json::json!(false)));
+    assert_eq!(merged.get("group_by_type"), Some(&serde_json::json!(false)));
+    assert_eq!(merged.get("chart_style"), Some(&serde_json::json!("Pie")));
+
+    // If another tab or native shell changed chart_style after this tab loaded, saving theme must
+    // not clobber that newer value because ours == baseline.
+    let updated_on_storage = r#"{"version":2,"interval_ms":1000,"theme":"Dark","show_app_icons":false,"group_by_type":false,"chart_style":"Bar"}"#;
+    let merged_concurrent = crate::settings::merged_for_save_inner(
+        &to_save,
+        Some(updated_on_storage),
+        Some(&loaded.raw),
+    );
+    assert_eq!(merged_concurrent.get("chart_style"), Some(&serde_json::json!("Bar")));
+    assert_eq!(merged_concurrent.get("show_app_icons"), Some(&serde_json::json!(false)));
+    assert_eq!(merged_concurrent.get("group_by_type"), Some(&serde_json::json!(false)));
+}

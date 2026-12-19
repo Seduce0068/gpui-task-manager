@@ -293,9 +293,9 @@ impl SettingsSnapshot {
             interval: Duration::from_millis(defaults.interval_ms),
             details_visible: defaults.details_visible,
             tree_view: defaults.tree_view,
-            show_app_icons: true,
-            group_by_type: true,
-            chart_style: ChartStyle::Bar,
+            show_app_icons: defaults.show_app_icons,
+            group_by_type: defaults.group_by_type,
+            chart_style: defaults.chart_style,
         }
     }
 

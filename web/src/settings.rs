@@ -332,7 +332,7 @@ fn quarantine_corrupt(_raw: &str) {}
 /// counts bytes, matching the native on-disk byte cap. The BOM handling,
 /// clamping, version interpretation and raw-object round-trip are the shared
 /// policy in `tm_viewmodel::settings_policy` (C2-SETTINGSSHARE).
-fn parse_document(text: &str) -> Option<SettingsDocument> {
+pub(crate) fn parse_document(text: &str) -> Option<SettingsDocument> {
     if (text.len() as u64) > MAX_SETTINGS_BYTES {
         return None;
     }
@@ -358,7 +358,7 @@ fn merged_map(
 /// The three-way diff is the shared `tm_viewmodel::merged_map_with_baseline`:
 /// an untouched known field keeps the value re-read from storage, and a field
 /// the destination dropped is restored from ours (HA-WEBMERGE / C2-SETTINGSSHARE).
-fn merged_for_save_inner(
+pub(crate) fn merged_for_save_inner(
     settings: &Settings,
     stored: Option<&str>,
     baseline: Option<&serde_json::Map<String, serde_json::Value>>,
