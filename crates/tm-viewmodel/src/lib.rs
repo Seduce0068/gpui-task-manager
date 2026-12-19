@@ -25,7 +25,7 @@ pub mod settings_policy;
 pub mod tabs;
 
 pub use filter_input::{EditOutcome, FilterInput};
-pub use settings::{Settings, Theme, SETTINGS_VERSION};
+pub use settings::{ChartStyle, Settings, Theme, SETTINGS_VERSION};
 pub use settings_policy::{
     merged_map_with_baseline, parse_document, strip_bom, SettingsDocument, SettingsNotice,
     CORRUPT_BACKUP_LIMIT, MAX_SETTINGS_BYTES,

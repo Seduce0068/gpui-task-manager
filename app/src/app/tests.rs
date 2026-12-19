@@ -1203,3 +1203,30 @@ fn collect_table_totals_respects_visibility_and_filter_state() {
     assert_eq!(label, "絞り込み合計 (1/2)");
     assert_eq!(breakdown, "アプリ 0.0% / バック 10.0%");
 }
+
+#[::core::prelude::v1::test]
+fn display_options_are_persisted_and_restored() {
+    let render_src = include_str!("render.rs");
+    let toggle_block = render_src
+        .split("\"toggle-chart-style\"")
+        .nth(1)
+        .expect("toggle-chart-style button must exist")
+        .split("\"toggle-details\"")
+        .next()
+        .expect("toggle-chart-style block must end before toggle-details");
+    assert!(
+        toggle_block.contains("this.save_settings()"),
+        "top bar chart style toggle must persist settings: {toggle_block}"
+    );
+
+    let runtime_src = include_str!("runtime.rs");
+    assert!(runtime_src.contains("show_app_icons: settings.show_app_icons"));
+    assert!(runtime_src.contains("group_by_type: settings.group_by_type"));
+    assert!(runtime_src.contains("chart_style: settings.chart_style"));
+
+    let overlays_src = include_str!("overlays.rs");
+    assert!(
+        !overlays_src.contains("セッション内"),
+        "persisted display options must not be labelled session-only"
+    );
+}

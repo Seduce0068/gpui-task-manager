@@ -306,6 +306,7 @@ impl TaskManagerApp {
             details_visible: self.dashboard.details_visible(),
             tree_view: self.dashboard.tree_view(),
             theme: theme(),
+            ..tm_viewmodel::Settings::default()
         };
         match crate::settings::save(&settings) {
             Ok(()) => {

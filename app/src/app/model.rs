@@ -231,30 +231,7 @@ pub(super) struct SummaryCache {
     pub(super) summary: Arc<Summary>,
 }
 
-/// Overview visualisation style selectable from the top bar and settings modal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChartStyle {
-    /// Traditional time-series sparklines and per-core bar meters.
-    Bar,
-    /// Donut pie charts showing current resource breakdowns.
-    Pie,
-}
-
-impl ChartStyle {
-    pub(super) const fn toggle(self) -> Self {
-        match self {
-            Self::Bar => Self::Pie,
-            Self::Pie => Self::Bar,
-        }
-    }
-
-    pub(super) const fn button_label(self) -> &'static str {
-        match self {
-            Self::Bar => "棒グラフ",
-            Self::Pie => "円グラフ",
-        }
-    }
-}
+pub(super) use tm_viewmodel::ChartStyle;
 
 /// Aggregated resource totals for a process group (Applications or Background).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

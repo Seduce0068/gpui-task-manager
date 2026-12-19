@@ -81,9 +81,9 @@ impl TaskManagerApp {
             tabs: TabBarState::new(settings.sort, settings.tree_view, settings.details_visible),
             context_menu: None,
             app_icon_cache: AppIconCache::from_system_env(),
-            show_app_icons: true,
-            group_by_type: true,
-            chart_style: ChartStyle::Bar,
+            show_app_icons: settings.show_app_icons,
+            group_by_type: settings.group_by_type,
+            chart_style: settings.chart_style,
             nav_section: NavSection::Processes,
             sidebar_collapsed: false,
             disk_read_history: VecDeque::with_capacity(DISK_IO_HISTORY_CAP),
@@ -144,14 +144,7 @@ impl TaskManagerApp {
         if std::env::var("TM_DEBUG_SETTINGS").as_deref() != Ok("1") {
             return;
         }
-        let settings = Settings {
-            version: crate::settings::CURRENT_VERSION,
-            interval_ms: self.dashboard.interval().as_millis() as u64,
-            sort: self.dashboard.sort_spec(),
-            details_visible: self.dashboard.details_visible(),
-            tree_view: self.dashboard.tree_view(),
-            theme: crate::theme::theme(),
-        };
+        let settings = self.current_settings();
         match crate::settings::save(&settings) {
             Ok(()) => eprintln!(
                 "TM_DEBUG_SETTINGS: saved interval_ms={} key={:?} direction={:?} details={} path={:?}",

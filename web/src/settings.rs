@@ -700,6 +700,9 @@ mod tests {
             details_visible: false,
             tree_view: false,
             theme: tm_viewmodel::Theme::Dark,
+            show_app_icons: false,
+            group_by_type: false,
+            chart_style: tm_viewmodel::ChartStyle::Pie,
         };
         let json = serde_json::to_string(&settings).expect("serialize");
         let restored: Settings = serde_json::from_str(&json).expect("deserialize");

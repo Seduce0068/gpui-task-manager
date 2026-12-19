@@ -348,17 +348,25 @@ impl TaskManagerApp {
         cx.notify();
     }
 
-    /// Persists the current presentation preferences, returning a redacted
-    /// user-facing notice when the settings file cannot be written.
-    pub(super) fn try_save_settings(&self) -> Result<(), &'static str> {
-        let settings = Settings {
+    /// Captures the current persisted presentation preferences.
+    pub(super) fn current_settings(&self) -> Settings {
+        Settings {
             version: crate::settings::CURRENT_VERSION,
             interval_ms: self.dashboard.interval().as_millis() as u64,
             sort: self.dashboard.sort_spec(),
             details_visible: self.dashboard.details_visible(),
             tree_view: self.dashboard.tree_view(),
             theme: crate::theme::theme(),
-        };
+            show_app_icons: self.show_app_icons,
+            group_by_type: self.group_by_type,
+            chart_style: self.chart_style,
+        }
+    }
+
+    /// Persists the current presentation preferences, returning a redacted
+    /// user-facing notice when the settings file cannot be written.
+    pub(super) fn try_save_settings(&self) -> Result<(), &'static str> {
+        let settings = self.current_settings();
         match crate::settings::save(&settings) {
             Ok(()) => {
                 if crate::settings::take_save_conflict() {
