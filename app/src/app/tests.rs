@@ -2,24 +2,24 @@
 // attribute macro that would shadow the built-in `#[test]` if `super::*`
 // were imported here.
 use super::input::{
-    accepts_filter_text_input, clamp_menu_position, dialog_command, finish_settings_commit,
-    key_action, resolve_active_modal, settings_modal_action, ActiveModal, FocusRegion, KeyAction,
-    SettingsModalAction,
+    ActiveModal, FocusRegion, KeyAction, SettingsModalAction, accepts_filter_text_input,
+    clamp_menu_position, dialog_command, finish_settings_commit, key_action, resolve_active_modal,
+    settings_modal_action,
 };
 use super::runtime::{cached_summary, redact_text};
 use super::{
-    cached_redaction_env, cgroup_group_text, init_native_visibility, power_summary_text,
-    resolve_redaction_env, responsive_layout, signal_enabled, startup_window_visibility,
-    BackendInit, ChartStyle, GroupTotals, SettingsSnapshot, SummaryCache, CONTEXT_MENU_MARGIN,
-    DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
-    NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+    BackendInit, CONTEXT_MENU_MARGIN, ChartStyle, DETAILS_WIDTH, FILTER_BOX_WIDTH, GroupTotals,
+    MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
+    SettingsSnapshot, SummaryCache, cached_redaction_env, cgroup_group_text,
+    init_native_visibility, power_summary_text, resolve_redaction_env, responsive_layout,
+    signal_enabled, startup_window_visibility,
 };
-use gpui_kit::{point, px, size, Modifiers};
+use gpui_kit::{Modifiers, point, px, size};
 use std::sync::Arc;
 use std::time::Duration;
 use tm_core::demo::DemoProbe;
 use tm_core::{PlatformInfo, Signal, SystemProbe, WindowVisibility};
-use tm_viewmodel::{Command, Dashboard, DEFAULT_REFRESH_INTERVAL};
+use tm_viewmodel::{Command, DEFAULT_REFRESH_INTERVAL, Dashboard};
 
 fn plain() -> Modifiers {
     Modifiers::default()
@@ -1243,10 +1243,8 @@ fn display_options_are_persisted_and_restored() {
         snapshot.group_by_type,
         snapshot.chart_style,
     );
-    let temp_dir = std::env::temp_dir().join(format!(
-        "gpui-tm-display-options-{}",
-        std::process::id()
-    ));
+    let temp_dir =
+        std::env::temp_dir().join(format!("gpui-tm-display-options-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&temp_dir);
     let temp_path = temp_dir.join("settings.json");
     crate::settings::save_to(&temp_path, &built).expect("save_to");
