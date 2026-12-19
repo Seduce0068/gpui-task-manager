@@ -570,9 +570,9 @@ impl NativeProbe {
                 let label = sanitize_display(component.label(), MAX_NAME_CHARS);
                 ComponentSnapshot {
                     label,
-                    temperature_c: component.temperature(),
-                    max_c: component.max(),
-                    critical_c: component.critical(),
+                    temperature_c: component.temperature().filter(|value| value.is_finite()),
+                    max_c: component.max().filter(|value| value.is_finite()),
+                    critical_c: component.critical().filter(|value| value.is_finite()),
                 }
             })
             .collect()
@@ -582,7 +582,7 @@ impl NativeProbe {
         let cpus = self.system.cpus();
         let per_core_percent = cpus
             .iter()
-            .map(|cpu| cpu.usage().clamp(0.0, 100.0))
+            .map(|cpu| normalise_cpu_percent(cpu.usage()))
             .collect::<Vec<_>>();
         // `global_cpu_usage()` is refreshed again at the end of the process
         // refresh, so it can describe a much shorter window than the per-core
@@ -591,10 +591,18 @@ impl NativeProbe {
         let total_percent = if per_core_percent.is_empty() {
             0.0
         } else {
-            (per_core_percent.iter().sum::<f32>() / per_core_percent.len() as f32).clamp(0.0, 100.0)
+            normalise_cpu_percent(
+                per_core_percent.iter().sum::<f32>() / per_core_percent.len() as f32,
+            )
         };
         let load_average = System::load_average()
-            .map(|load| [load.one as f32, load.five as f32, load.fifteen as f32])
+            .map(|load| {
+                [
+                    tm_core::normalise_percent(load.one as f32),
+                    tm_core::normalise_percent(load.five as f32),
+                    tm_core::normalise_percent(load.fifteen as f32),
+                ]
+            })
             .unwrap_or([0.0; 3]);
         let frequency_mhz = average_frequency_mhz(cpus);
         CpuSnapshot {
@@ -842,6 +850,33 @@ impl NativeProbe {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+const MAX_SYSFS_BYTES: u64 = 4 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_PROC_CGROUP_BYTES: u64 = 64 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_PROC_DISKSTATS_BYTES: u64 = 1024 * 1024;
+
+/// Clamps a CPU utilisation percentage to `0.0..=100.0`, replacing NaN/Inf/-0.0 with `0.0`.
+fn normalise_cpu_percent(value: f32) -> f32 {
+    tm_core::normalise_percent(value).clamp(0.0, 100.0)
+}
+
+/// Reads at most `max_bytes` UTF-8 bytes from a `/proc` or `/sys` file.
+#[cfg(any(target_os = "linux", test))]
+fn read_bounded_text(path: &std::path::Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > max_bytes {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Reads the power supplies exposed by the Linux sysfs (R1-I10).
 #[cfg(target_os = "linux")]
 fn platform_power_snapshot() -> PowerSnapshot {
@@ -854,7 +889,7 @@ fn platform_power_snapshot() -> PowerSnapshot {
     let mut ac_online = false;
     for entry in entries.flatten() {
         let path = entry.path();
-        let Ok(kind) = std::fs::read_to_string(path.join("type")) else {
+        let Some(kind) = read_bounded_text(&path.join("type"), MAX_SYSFS_BYTES) else {
             continue;
         };
         match kind.trim() {
@@ -865,7 +900,7 @@ fn platform_power_snapshot() -> PowerSnapshot {
                 let capacity_percent = read_sysfs_u64(&path.join("capacity"))
                     .and_then(|value| u8::try_from(value).ok())
                     .map(|value| value.min(100));
-                let state = std::fs::read_to_string(path.join("status"))
+                let state = read_bounded_text(&path.join("status"), MAX_SYSFS_BYTES)
                     .map(|status| battery_state_from_status(&status))
                     .unwrap_or(BatteryState::Unknown);
                 batteries.push(BatterySnapshot {
@@ -904,8 +939,7 @@ fn platform_power_snapshot() -> PowerSnapshot {
 /// Parses a numeric sysfs attribute, returning `None` on any read/parse failure.
 #[cfg(target_os = "linux")]
 fn read_sysfs_u64(path: &std::path::Path) -> Option<u64> {
-    std::fs::read_to_string(path)
-        .ok()?
+    read_bounded_text(path, MAX_SYSFS_BYTES)?
         .trim()
         .parse::<u64>()
         .ok()
@@ -933,7 +967,8 @@ fn platform_cgroup_memberships(system: &System) -> Vec<ProcessCgroup> {
         // future sysinfo version starts exposing task IDs here again.
         .filter(|(_, process)| process.thread_kind() != Some(ThreadKind::Userland))
         .filter_map(|(pid, process)| {
-            let raw = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+            let path = std::path::PathBuf::from(format!("/proc/{pid}/cgroup"));
+            let raw = read_bounded_text(&path, MAX_PROC_CGROUP_BYTES)?;
             let label = cgroup_label(proc_cgroup_path(&raw));
             if label.is_empty() {
                 return None;
@@ -1078,9 +1113,12 @@ fn disk_device_key(raw_device: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 fn platform_disk_sectors() -> HashMap<String, (u64, u64)> {
-    match std::fs::read_to_string("/proc/diskstats") {
-        Ok(content) => parse_proc_diskstats(&content),
-        Err(_) => HashMap::new(),
+    match read_bounded_text(
+        std::path::Path::new("/proc/diskstats"),
+        MAX_PROC_DISKSTATS_BYTES,
+    ) {
+        Some(content) => parse_proc_diskstats(&content),
+        None => HashMap::new(),
     }
 }
 
@@ -2852,5 +2890,43 @@ mod tests {
     #[test]
     fn preflight_succeeds_on_supported_host() {
         assert!(NativeProbe::preflight().is_ok());
+    }
+
+    #[test]
+    fn normalise_cpu_percent_clamps_and_replaces_non_finite() {
+        assert_eq!(normalise_cpu_percent(f32::NAN), 0.0);
+        assert_eq!(normalise_cpu_percent(f32::INFINITY), 0.0);
+        assert_eq!(normalise_cpu_percent(f32::NEG_INFINITY), 0.0);
+        assert_eq!(normalise_cpu_percent(-5.0), 0.0);
+        assert_eq!(normalise_cpu_percent(-0.0).to_bits(), 0.0f32.to_bits());
+        assert_eq!(normalise_cpu_percent(150.0), 100.0);
+        assert_eq!(normalise_cpu_percent(42.5), 42.5);
+    }
+
+    #[test]
+    fn read_bounded_text_enforces_byte_limit() {
+        let dir = std::env::temp_dir().join(format!(
+            "tm-platform-bounded-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+
+        let exact = dir.join("exact.txt");
+        let payload = "a".repeat(MAX_SYSFS_BYTES as usize);
+        std::fs::write(&exact, &payload).expect("write exact");
+        assert_eq!(
+            read_bounded_text(&exact, MAX_SYSFS_BYTES).as_deref(),
+            Some(payload.as_str())
+        );
+
+        let over = dir.join("over.txt");
+        std::fs::write(&over, "a".repeat((MAX_SYSFS_BYTES as usize) + 1)).expect("write over");
+        assert_eq!(read_bounded_text(&over, MAX_SYSFS_BYTES), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

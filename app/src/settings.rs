@@ -102,7 +102,20 @@ const FILE_NAME: &str = "settings.json";
 /// + fixed notice). Genuine I/O and encoding failures keep their old kinds.
 fn read_bounded(path: &Path) -> io::Result<String> {
     use std::io::Read as _;
+    let sym_meta = fs::symlink_metadata(path)?;
+    if !sym_meta.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "settings path is not a regular file",
+        ));
+    }
     let file = fs::File::open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "settings path is not a regular file",
+        ));
+    }
     let mut bytes = Vec::new();
     file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_SETTINGS_BYTES {
@@ -181,6 +194,17 @@ fn acquire_file_lock(path: &Path) -> io::Result<SettingsFileLock> {
         crate::private_dir::ensure_private_dir_chain(parent)?;
     }
     let lock_path = lock_path_for(path);
+    match fs::symlink_metadata(&lock_path) {
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "settings lock path is not a regular file",
+            ));
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
     let mut opts = fs::OpenOptions::new();
     opts.read(true).write(true).create(true);
     #[cfg(unix)]
@@ -189,6 +213,17 @@ fn acquire_file_lock(path: &Path) -> io::Result<SettingsFileLock> {
         opts.mode(0o600);
     }
     let file = opts.open(&lock_path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "settings lock path is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
     for attempt in 0..LOCK_MAX_ATTEMPTS {
         match FileExt::try_lock(&file) {
             Ok(()) => return Ok(SettingsFileLock { file }),
@@ -1686,5 +1721,61 @@ mod tests {
         assert_eq!(reloaded.settings.version, 9);
         assert_eq!(reloaded.raw.get("future_flag"), Some(&serde_json::json!(1)));
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acquire_file_lock_rejects_symlink_and_fifo() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        let path = temporary_path("lock-guard");
+        let parent = path.parent().expect("parent");
+        fs::create_dir_all(parent).expect("create parent");
+        let lock_path = lock_path_for(&path);
+
+        let target = parent.join("victim.txt");
+        fs::write(&target, "untouched").expect("write target");
+        symlink(&target, &lock_path).expect("create lock symlink");
+        let err = acquire_file_lock(&path)
+            .err()
+            .expect("symlink lock path must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            fs::read_to_string(&target).expect("read target"),
+            "untouched"
+        );
+        fs::remove_file(&lock_path).expect("remove symlink");
+
+        let status = Command::new("mkfifo")
+            .arg(&lock_path)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success(), "mkfifo must succeed");
+        let err = acquire_file_lock(&path)
+            .err()
+            .expect("FIFO lock path must be rejected without blocking");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let _ = fs::remove_dir_all(parent);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raw_from_path_skips_fifo_without_blocking() {
+        use std::process::Command;
+
+        let path = temporary_path("raw-fifo");
+        let parent = path.parent().expect("parent");
+        fs::create_dir_all(parent).expect("create parent");
+
+        let status = Command::new("mkfifo").arg(&path).status().expect("mkfifo");
+        assert!(status.success(), "mkfifo must succeed");
+        assert!(
+            raw_from_path(&path).is_none(),
+            "FIFO settings path must return None instead of hanging"
+        );
+
+        let _ = fs::remove_dir_all(parent);
     }
 }
