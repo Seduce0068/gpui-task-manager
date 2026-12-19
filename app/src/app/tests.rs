@@ -1243,13 +1243,15 @@ fn display_options_are_persisted_and_restored() {
         snapshot.group_by_type,
         snapshot.chart_style,
     );
-    let temp_path = std::env::temp_dir().join(format!(
-        "gpui-tm-display-options-{}.json",
+    let temp_dir = std::env::temp_dir().join(format!(
+        "gpui-tm-display-options-{}",
         std::process::id()
     ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let temp_path = temp_dir.join("settings.json");
     crate::settings::save_to(&temp_path, &built).expect("save_to");
     let reloaded = crate::settings::load_from(&temp_path).expect("load_from");
-    let _ = std::fs::remove_file(&temp_path);
+    let _ = std::fs::remove_dir_all(&temp_dir);
 
     assert_eq!(reloaded.interval_ms, 2_000);
     assert!(!reloaded.details_visible);
