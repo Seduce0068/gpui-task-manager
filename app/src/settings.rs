@@ -30,13 +30,13 @@
 //! `version` still uses max() and unknown fields are still carried over
 //! verbatim.
 //!
-//! Locking scope: `std` has no `flock` equivalent, and a real cross-process
-//! lock would need either `unsafe` FFI or a new dependency. Neither is
-//! acceptable here, so the read-compare-write sequence is serialized in-process
-//! with a `Mutex` only. It is deliberately *not* presented as a CAS: the
-//! temporary-file + rename write still prevents torn files, but two processes
-//! are not mutually excluded. The merge keeps both edits in the normal
-//! sequential case; a same-field conflict remains last-writer-wins.
+//! Locking scope: the read-compare-write sequence is serialized in-process by
+//! a `Mutex` and, across processes, by an advisory `fs4` lock on the sibling
+//! `settings.json.lock` (the save paths require it; the startup load takes it
+//! best-effort so a stuck lock never blocks launch). It is deliberately *not*
+//! presented as a CAS: the temporary-file + rename write prevents torn files,
+//! and the merge keeps both edits in the normal sequential case, but a
+//! same-field conflict between two processes still stays last-writer-wins.
 //!
 //! Schema-version compatibility policy (R2X-D3), identical in the browser shell:
 //!
