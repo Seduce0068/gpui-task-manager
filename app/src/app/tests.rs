@@ -2,24 +2,24 @@
 // attribute macro that would shadow the built-in `#[test]` if `super::*`
 // were imported here.
 use super::input::{
-    ActiveModal, FocusRegion, KeyAction, SettingsModalAction, accepts_filter_text_input,
-    clamp_menu_position, dialog_command, finish_settings_commit, key_action, resolve_active_modal,
-    settings_modal_action,
+    accepts_filter_text_input, clamp_menu_position, dialog_command, finish_settings_commit,
+    key_action, resolve_active_modal, settings_modal_action, ActiveModal, FocusRegion, KeyAction,
+    SettingsModalAction,
 };
 use super::runtime::{cached_summary, redact_text};
 use super::{
-    BackendInit, CONTEXT_MENU_MARGIN, ChartStyle, DETAILS_WIDTH, FILTER_BOX_WIDTH, GroupTotals,
-    MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH, NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
-    SettingsSnapshot, SummaryCache, cached_redaction_env, cgroup_group_text,
-    init_native_visibility, power_summary_text, resolve_redaction_env, responsive_layout,
-    signal_enabled, startup_window_visibility,
+    cached_redaction_env, cgroup_group_text, init_native_visibility, power_summary_text,
+    resolve_redaction_env, responsive_layout, signal_enabled, startup_window_visibility,
+    BackendInit, ChartStyle, GroupTotals, SettingsSnapshot, SummaryCache, CONTEXT_MENU_MARGIN,
+    DETAILS_WIDTH, FILTER_BOX_WIDTH, MIN_DETAILS_WIDTH, NARROW_FILTER_BOX_WIDTH,
+    NARROW_LAYOUT_WIDTH, OVERVIEW_CARD_HEIGHT,
 };
-use gpui_kit::{Modifiers, point, px, size};
+use gpui_kit::{point, px, size, Modifiers};
 use std::sync::Arc;
 use std::time::Duration;
 use tm_core::demo::DemoProbe;
 use tm_core::{PlatformInfo, Signal, SystemProbe, WindowVisibility};
-use tm_viewmodel::{Command, DEFAULT_REFRESH_INTERVAL, Dashboard};
+use tm_viewmodel::{Command, Dashboard, DEFAULT_REFRESH_INTERVAL};
 
 fn plain() -> Modifiers {
     Modifiers::default()
