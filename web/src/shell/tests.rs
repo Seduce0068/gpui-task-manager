@@ -949,12 +949,15 @@ fn web_header_is_responsive_and_menu_item_restores_focus() {
 #[test]
 fn persist_settings_preserves_loaded_display_options_when_saving_other_fields() {
     let stored = r#"{"version":2,"interval_ms":1000,"theme":"Dark","show_app_icons":false,"group_by_type":false,"chart_style":"Pie"}"#;
-    let loaded = crate::settings::parse_document(stored).expect("parse stored settings");
+    let loaded = crate::settings::test_parse_document(stored).expect("parse stored settings");
     assert!(!loaded.settings.show_app_icons);
     assert!(!loaded.settings.group_by_type);
     assert_eq!(loaded.settings.chart_style, tm_viewmodel::ChartStyle::Pie);
 
-    let mut dashboard = Dashboard::new(PlatformInfo::native_read_only("Linux"), DEFAULT_REFRESH_INTERVAL);
+    let mut dashboard = Dashboard::new(
+        PlatformInfo::native_read_only("Linux"),
+        DEFAULT_REFRESH_INTERVAL,
+    );
     for command in [
         Command::SetInterval(Duration::from_millis(loaded.settings.interval_ms)),
         Command::SetSortSpec(loaded.settings.sort),
@@ -964,26 +967,72 @@ fn persist_settings_preserves_loaded_display_options_when_saving_other_fields() 
         let _ = dashboard.apply(command);
     }
 
-    // User changes interval and theme in the Web shell without touching native-only display options.
-    let _ = dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
-    let to_save = build_persisted_settings(&dashboard, tm_viewmodel::Theme::Light, &loaded.settings);
-    let merged = crate::settings::merged_for_save_inner(&to_save, Some(stored), Some(&loaded.raw));
+    // 1. User changes theme in the Web shell without touching native-only display options.
+    let to_save_first =
+        build_persisted_settings(&dashboard, tm_viewmodel::Theme::Light, &loaded.settings);
+    let merged =
+        crate::settings::test_merged_for_save(&to_save_first, Some(stored), Some(&loaded.raw));
 
-    assert_eq!(merged.get("interval_ms"), Some(&serde_json::json!(2_000)));
     assert_eq!(merged.get("theme"), Some(&serde_json::json!("Light")));
-    assert_eq!(merged.get("show_app_icons"), Some(&serde_json::json!(false)));
+    assert_eq!(
+        merged.get("show_app_icons"),
+        Some(&serde_json::json!(false))
+    );
     assert_eq!(merged.get("group_by_type"), Some(&serde_json::json!(false)));
     assert_eq!(merged.get("chart_style"), Some(&serde_json::json!("Pie")));
 
-    // If another tab or native shell changed chart_style after this tab loaded, saving theme must
-    // not clobber that newer value because ours == baseline.
+    // 2. Another tab changes chart_style to Bar after this tab loaded. First save keeps Bar
+    // because ours == baseline, and LAST_LOADED advances to merged_first.
     let updated_on_storage = r#"{"version":2,"interval_ms":1000,"theme":"Dark","show_app_icons":false,"group_by_type":false,"chart_style":"Bar"}"#;
-    let merged_concurrent = crate::settings::merged_for_save_inner(
-        &to_save,
+    let merged_first = crate::settings::test_merged_for_save(
+        &to_save_first,
         Some(updated_on_storage),
         Some(&loaded.raw),
     );
-    assert_eq!(merged_concurrent.get("chart_style"), Some(&serde_json::json!("Bar")));
-    assert_eq!(merged_concurrent.get("show_app_icons"), Some(&serde_json::json!(false)));
-    assert_eq!(merged_concurrent.get("group_by_type"), Some(&serde_json::json!(false)));
+    assert_eq!(
+        merged_first.get("chart_style"),
+        Some(&serde_json::json!("Bar"))
+    );
+
+    // 3. Second save (changing interval) derives preserved display options from the updated
+    // LAST_LOADED baseline, so it must NOT roll chart_style back to the stale startup Pie.
+    let stored_after_first = serde_json::to_string(&merged_first).expect("serialize first save");
+    let preserved_after_first =
+        crate::settings::settings_from_baseline(&merged_first).expect("parse updated baseline");
+    assert_eq!(
+        preserved_after_first.chart_style,
+        tm_viewmodel::ChartStyle::Bar
+    );
+
+    let _ = dashboard.apply(Command::SetInterval(Duration::from_millis(2_000)));
+    let to_save_second = build_persisted_settings(
+        &dashboard,
+        tm_viewmodel::Theme::Light,
+        &preserved_after_first,
+    );
+    let merged_second = crate::settings::test_merged_for_save(
+        &to_save_second,
+        Some(&stored_after_first),
+        Some(&merged_first),
+    );
+    assert_eq!(
+        merged_second.get("interval_ms"),
+        Some(&serde_json::json!(2_000))
+    );
+    assert_eq!(
+        merged_second.get("theme"),
+        Some(&serde_json::json!("Light"))
+    );
+    assert_eq!(
+        merged_second.get("chart_style"),
+        Some(&serde_json::json!("Bar"))
+    );
+    assert_eq!(
+        merged_second.get("show_app_icons"),
+        Some(&serde_json::json!(false))
+    );
+    assert_eq!(
+        merged_second.get("group_by_type"),
+        Some(&serde_json::json!(false))
+    );
 }

@@ -301,7 +301,9 @@ impl TaskManagerApp {
 
     /// 表示設定だけを `localStorage` に保存する。
     pub(super) fn persist_settings(&self) {
-        let settings = build_persisted_settings(&self.dashboard, theme(), &self.preserved_settings);
+        let preserved = crate::settings::last_loaded_settings()
+            .unwrap_or_else(|| self.preserved_settings.clone());
+        let settings = build_persisted_settings(&self.dashboard, theme(), &preserved);
         match crate::settings::save(&settings) {
             Ok(()) => {
                 if crate::settings::take_save_conflict() {

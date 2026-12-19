@@ -332,7 +332,7 @@ fn quarantine_corrupt(_raw: &str) {}
 /// counts bytes, matching the native on-disk byte cap. The BOM handling,
 /// clamping, version interpretation and raw-object round-trip are the shared
 /// policy in `tm_viewmodel::settings_policy` (C2-SETTINGSSHARE).
-pub(crate) fn parse_document(text: &str) -> Option<SettingsDocument> {
+fn parse_document(text: &str) -> Option<SettingsDocument> {
     if (text.len() as u64) > MAX_SETTINGS_BYTES {
         return None;
     }
@@ -358,7 +358,7 @@ fn merged_map(
 /// The three-way diff is the shared `tm_viewmodel::merged_map_with_baseline`:
 /// an untouched known field keeps the value re-read from storage, and a field
 /// the destination dropped is restored from ours (HA-WEBMERGE / C2-SETTINGSSHARE).
-pub(crate) fn merged_for_save_inner(
+fn merged_for_save_inner(
     settings: &Settings,
     stored: Option<&str>,
     baseline: Option<&serde_json::Map<String, serde_json::Value>>,
@@ -555,6 +555,35 @@ fn record_save_failure() {
         notice
     };
     publish_notice_dom(&notice);
+}
+
+/// Parses a [`Settings`] value from a stored JSON baseline map.
+pub(crate) fn settings_from_baseline(
+    baseline: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Settings> {
+    serde_json::from_value::<Settings>(serde_json::Value::Object(baseline.clone()))
+        .ok()
+        .map(Settings::normalized)
+}
+
+/// Returns the [`Settings`] parsed from the latest loaded or saved baseline, if any.
+pub fn last_loaded_settings() -> Option<Settings> {
+    let baseline = lock(&LAST_LOADED).clone()?;
+    settings_from_baseline(&baseline)
+}
+
+#[cfg(test)]
+pub(crate) fn test_parse_document(text: &str) -> Option<SettingsDocument> {
+    parse_document(text)
+}
+
+#[cfg(test)]
+pub(crate) fn test_merged_for_save(
+    settings: &Settings,
+    stored: Option<&str>,
+    baseline: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> serde_json::Map<String, serde_json::Value> {
+    merged_for_save_inner(settings, stored, baseline)
 }
 
 /// Persists settings. Returns an error message on failure so the caller can
