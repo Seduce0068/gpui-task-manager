@@ -86,6 +86,34 @@ impl Theme {
     }
 }
 
+/// Overview chart rendering style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ChartStyle {
+    /// Traditional time-series sparklines and per-core bar meters.
+    #[default]
+    Bar,
+    /// Donut pie charts showing current resource breakdowns.
+    Pie,
+}
+
+impl ChartStyle {
+    /// Returns the opposite chart style.
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Bar => Self::Pie,
+            Self::Pie => Self::Bar,
+        }
+    }
+
+    /// Short Japanese display label used on toolbar and settings buttons.
+    pub const fn button_label(self) -> &'static str {
+        match self {
+            Self::Bar => "棒グラフ",
+            Self::Pie => "円グラフ",
+        }
+    }
+}
+
 /// Current settings schema version.
 pub const SETTINGS_VERSION: u32 = 2;
 
@@ -105,6 +133,12 @@ pub struct Settings {
     pub tree_view: bool,
     /// Colour theme.
     pub theme: Theme,
+    /// Whether application icons are shown in the process table.
+    pub show_app_icons: bool,
+    /// Whether processes are grouped into Applications / Background sections.
+    pub group_by_type: bool,
+    /// Overview chart display style (bar or pie).
+    pub chart_style: ChartStyle,
 }
 
 impl Default for Settings {
@@ -116,6 +150,9 @@ impl Default for Settings {
             details_visible: true,
             tree_view: false,
             theme: Theme::Dark,
+            show_app_icons: true,
+            group_by_type: true,
+            chart_style: ChartStyle::Bar,
         }
     }
 }
@@ -147,6 +184,9 @@ mod tests {
         assert!(settings.details_visible);
         assert!(!settings.tree_view);
         assert_eq!(settings.theme, Theme::Dark);
+        assert!(settings.show_app_icons);
+        assert!(settings.group_by_type);
+        assert_eq!(settings.chart_style, ChartStyle::Bar);
     }
 
     #[test]
@@ -186,10 +226,16 @@ mod tests {
             details_visible: false,
             tree_view: true,
             theme: Theme::Light,
+            show_app_icons: false,
+            group_by_type: false,
+            chart_style: ChartStyle::Pie,
         };
         let json = serde_json::to_string(&settings).expect("serialize");
         assert!(json.contains("\"interval_ms\":2000"), "{json}");
         assert!(json.contains("\"tree_view\":true"), "{json}");
+        assert!(json.contains("\"show_app_icons\":false"), "{json}");
+        assert!(json.contains("\"group_by_type\":false"), "{json}");
+        assert!(json.contains("\"chart_style\":\"Pie\""), "{json}");
         let restored: Settings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(restored, settings);
     }
@@ -244,6 +290,9 @@ mod tests {
         // Fields added in schema v2 must fall back too (v1 files have neither).
         assert!(!restored.tree_view);
         assert_eq!(restored.theme, Theme::Dark);
+        assert!(restored.show_app_icons);
+        assert!(restored.group_by_type);
+        assert_eq!(restored.chart_style, ChartStyle::Bar);
     }
 
     #[test]
@@ -254,5 +303,24 @@ mod tests {
         .expect("forward compatible");
         assert_eq!(restored.interval_ms, 1_500);
         assert!(!restored.details_visible);
+    }
+
+    #[test]
+    fn chart_style_toggles_and_round_trips() {
+        assert_eq!(ChartStyle::default(), ChartStyle::Bar);
+        assert_eq!(ChartStyle::Bar.toggle(), ChartStyle::Pie);
+        assert_eq!(ChartStyle::Pie.toggle(), ChartStyle::Bar);
+        assert_eq!(ChartStyle::Bar.button_label(), "棒グラフ");
+        assert_eq!(ChartStyle::Pie.button_label(), "円グラフ");
+
+        for style in [ChartStyle::Bar, ChartStyle::Pie] {
+            let settings = Settings {
+                chart_style: style,
+                ..Settings::default()
+            };
+            let json = serde_json::to_string(&settings).expect("serialize chart_style");
+            let restored: Settings = serde_json::from_str(&json).expect("deserialize chart_style");
+            assert_eq!(restored.chart_style, style);
+        }
     }
 }

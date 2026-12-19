@@ -545,7 +545,7 @@ impl TaskManagerApp {
                                             div()
                                                 .text_xs()
                                                 .text_color(rgb(palette().text))
-                                                .child("アプリアイコンを表示 (セッション内)"),
+                                                .child("アプリアイコンを表示"),
                                         )
                                         .child(action_button(
                                             "settings-toggle-app-icons",
@@ -577,7 +577,7 @@ impl TaskManagerApp {
                                             div()
                                                 .text_xs()
                                                 .text_color(rgb(palette().text))
-                                                .child("アプリ／バックグラウンドを分類表示 (セッション内)"),
+                                                .child("アプリ／バックグラウンドを分類表示"),
                                         )
                                         .child(action_button(
                                             "settings-toggle-group-by-type",
@@ -609,7 +609,7 @@ impl TaskManagerApp {
                                             div()
                                                 .text_xs()
                                                 .text_color(rgb(palette().text))
-                                                .child("概要グラフ表示形式 (セッション内)"),
+                                                .child("概要グラフ表示形式"),
                                         )
                                         .child(action_button(
                                             "settings-toggle-chart-style",

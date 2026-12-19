@@ -261,6 +261,8 @@ pub struct TaskManagerApp {
     row_menu: Option<RowMenu>,
     /// 直近のメニュー操作。DOM フックの `menu=` にのみ使う固定値。
     menu_proof: MenuProof,
+    /// 起動時に読み込んだ設定（ネイティブ版専用の表示オプションを保存時に保持するため）。
+    preserved_settings: tm_viewmodel::Settings,
 }
 
 use dom::*;

@@ -348,17 +348,21 @@ impl TaskManagerApp {
         cx.notify();
     }
 
+    /// Captures the current persisted presentation preferences.
+    pub(super) fn current_settings(&self) -> Settings {
+        build_settings(
+            &self.dashboard,
+            crate::theme::theme(),
+            self.show_app_icons,
+            self.group_by_type,
+            self.chart_style,
+        )
+    }
+
     /// Persists the current presentation preferences, returning a redacted
     /// user-facing notice when the settings file cannot be written.
     pub(super) fn try_save_settings(&self) -> Result<(), &'static str> {
-        let settings = Settings {
-            version: crate::settings::CURRENT_VERSION,
-            interval_ms: self.dashboard.interval().as_millis() as u64,
-            sort: self.dashboard.sort_spec(),
-            details_visible: self.dashboard.details_visible(),
-            tree_view: self.dashboard.tree_view(),
-            theme: crate::theme::theme(),
-        };
+        let settings = self.current_settings();
         match crate::settings::save(&settings) {
             Ok(()) => {
                 if crate::settings::take_save_conflict() {
@@ -382,5 +386,26 @@ impl TaskManagerApp {
     /// Persists the current presentation preferences for immediate toolbar toggles.
     pub(super) fn save_settings(&self) {
         let _ = self.try_save_settings();
+    }
+}
+
+/// Builds a [`Settings`] record from the current dashboard and shell display options.
+pub(super) fn build_settings(
+    dashboard: &Dashboard,
+    theme: tm_viewmodel::Theme,
+    show_app_icons: bool,
+    group_by_type: bool,
+    chart_style: ChartStyle,
+) -> Settings {
+    Settings {
+        version: crate::settings::CURRENT_VERSION,
+        interval_ms: dashboard.interval().as_millis() as u64,
+        sort: dashboard.sort_spec(),
+        details_visible: dashboard.details_visible(),
+        tree_view: dashboard.tree_view(),
+        theme,
+        show_app_icons,
+        group_by_type,
+        chart_style,
     }
 }

@@ -91,6 +91,7 @@ impl TaskManagerApp {
                         cx.listener(|this, _event, window, cx| {
                             this.focus_handle.focus(window, cx);
                             this.chart_style = this.chart_style.toggle();
+                            this.save_settings();
                             cx.notify();
                         }),
                     ))

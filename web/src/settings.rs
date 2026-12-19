@@ -557,6 +557,35 @@ fn record_save_failure() {
     publish_notice_dom(&notice);
 }
 
+/// Parses a [`Settings`] value from a stored JSON baseline map.
+pub(crate) fn settings_from_baseline(
+    baseline: &serde_json::Map<String, serde_json::Value>,
+) -> Option<Settings> {
+    serde_json::from_value::<Settings>(serde_json::Value::Object(baseline.clone()))
+        .ok()
+        .map(Settings::normalized)
+}
+
+/// Returns the [`Settings`] parsed from the latest loaded or saved baseline, if any.
+pub fn last_loaded_settings() -> Option<Settings> {
+    let baseline = lock(&LAST_LOADED).clone()?;
+    settings_from_baseline(&baseline)
+}
+
+#[cfg(test)]
+pub(crate) fn test_parse_document(text: &str) -> Option<SettingsDocument> {
+    parse_document(text)
+}
+
+#[cfg(test)]
+pub(crate) fn test_merged_for_save(
+    settings: &Settings,
+    stored: Option<&str>,
+    baseline: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> serde_json::Map<String, serde_json::Value> {
+    merged_for_save_inner(settings, stored, baseline)
+}
+
 /// Persists settings. Returns an error message on failure so the caller can
 /// surface it, but callers are free to ignore it.
 ///
@@ -700,6 +729,9 @@ mod tests {
             details_visible: false,
             tree_view: false,
             theme: tm_viewmodel::Theme::Dark,
+            show_app_icons: false,
+            group_by_type: false,
+            chart_style: tm_viewmodel::ChartStyle::Pie,
         };
         let json = serde_json::to_string(&settings).expect("serialize");
         let restored: Settings = serde_json::from_str(&json).expect("deserialize");
