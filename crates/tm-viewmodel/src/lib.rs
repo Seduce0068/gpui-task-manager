@@ -154,6 +154,9 @@ pub fn trend_delta(
         0.0
     };
     let delta = latest - oldest;
+    if !delta.is_finite() {
+        return unknown_trend();
+    }
     let direction = if delta.abs() <= epsilon {
         TrendDirection::Flat
     } else if delta > 0.0 {
@@ -1100,6 +1103,12 @@ impl Dashboard {
             .is_some_and(|key| snapshot.process(key).is_some());
         // `recompute_visible()` re-syncs the hint against the *new* selection,
         // so preserve the previous row position for the disappearance fallback.
+        // Prune exited processes from `collapsed` so long-running sessions do
+        // not accumulate stale `ProcessKey` entries without bound.
+        if !is_late && !self.collapsed.is_empty() {
+            let live_keys: HashSet<ProcessKey> = snapshot.processes.iter().map(|p| p.key).collect();
+            self.collapsed.retain(|key| live_keys.contains(key));
+        }
         let previous_hint = self.selection_hint;
         self.snapshot = Some(snapshot);
         self.recompute_visible();
@@ -3155,5 +3164,32 @@ mod tests {
         assert_eq!(gen_after_resume, gen_after_pause + 1);
         dashboard.ingest(demo_snapshot(2));
         assert_eq!(dashboard.summary_generation(), gen_after_resume + 1);
+    }
+
+    #[test]
+    fn trend_delta_treats_overflowing_finite_difference_as_unknown() {
+        let delta = trend_delta(Some(-1.0e308), Some(1.0e308), 0.0, TrendUnit::PercentPoints);
+        assert_eq!(delta.direction, TrendDirection::Unknown);
+        assert_eq!(delta.amount, "—");
+    }
+
+    #[test]
+    fn ingest_prunes_exited_processes_from_collapsed_set() {
+        let mut dashboard = dashboard();
+        let snap0 = demo_snapshot(0);
+        let live_key = snap0.processes[0].key;
+        let exited_key = snap0.processes[1].key;
+        dashboard.ingest(snap0);
+        dashboard.apply(Command::SetTreeView(true));
+        dashboard.apply(Command::ToggleTreeNode(live_key));
+        dashboard.apply(Command::ToggleTreeNode(exited_key));
+        assert!(dashboard.is_collapsed(live_key));
+        assert!(dashboard.is_collapsed(exited_key));
+
+        let mut snap1 = demo_snapshot(1);
+        snap1.processes.retain(|p| p.key != exited_key);
+        dashboard.ingest(snap1);
+        assert!(dashboard.is_collapsed(live_key));
+        assert!(!dashboard.is_collapsed(exited_key));
     }
 }

@@ -54,68 +54,63 @@ pub fn flatten_process_tree(
         }
     }
 
+    // Iterative DFS avoids call-stack overflow on deep linear parent chains.
     #[allow(clippy::too_many_arguments)]
-    fn walk(
-        idx: usize,
-        depth: usize,
+    fn walk_iterative(
+        start_idx: usize,
         processes: &[ProcessSnapshot],
         children: &std::collections::HashMap<usize, Vec<usize>>,
         collapsed: &std::collections::HashSet<crate::model::ProcessKey>,
         visited: &mut HashSet<usize>,
-        emit: bool,
         ignore_collapsed: bool,
+        stack: &mut Vec<(usize, usize, bool)>,
         out: &mut Vec<ProcessTreeRow>,
     ) {
-        // A malformed snapshot can contain a parent cycle; never visit a node
-        // twice so the walk terminates and every process stays visible.
-        if !visited.insert(idx) {
-            return;
-        }
-        let child_list = children.get(&idx);
-        let has_children = child_list.is_some_and(|c| !c.is_empty());
-        if emit {
-            out.push(ProcessTreeRow {
-                index: idx,
-                depth,
-                has_children,
-            });
-        }
-        // Always traverse the full hierarchy (even when the node is collapsed
-        // or this is a marking-only pass) so `visited` accurately reflects
-        // reachability. Only emission is suppressed for collapsed children.
-        if let Some(child_list) = child_list {
-            let is_collapsed = !ignore_collapsed
-                && processes
-                    .get(idx)
-                    .is_some_and(|process| collapsed.contains(&process.key));
-            for &child in child_list {
-                walk(
-                    child,
-                    depth + 1,
-                    processes,
-                    children,
-                    collapsed,
-                    visited,
-                    emit && !is_collapsed,
-                    ignore_collapsed,
-                    out,
-                );
+        stack.push((start_idx, 0, true));
+        while let Some((idx, depth, emit)) = stack.pop() {
+            // A malformed snapshot can contain a parent cycle; never visit a node
+            // twice so the walk terminates and every process stays visible.
+            if !visited.insert(idx) {
+                continue;
+            }
+            let child_list = children.get(&idx);
+            let has_children = child_list.is_some_and(|c| !c.is_empty());
+            if emit {
+                out.push(ProcessTreeRow {
+                    index: idx,
+                    depth,
+                    has_children,
+                });
+            }
+            // Always traverse the full hierarchy (even when the node is collapsed
+            // or this is a marking-only pass) so `visited` accurately reflects
+            // reachability. Only emission is suppressed for collapsed children.
+            if let Some(child_list) = child_list {
+                let is_collapsed = !ignore_collapsed
+                    && processes
+                        .get(idx)
+                        .is_some_and(|process| collapsed.contains(&process.key));
+                let child_emit = emit && !is_collapsed;
+                let child_depth = depth.saturating_add(1);
+                for &child in child_list.iter().rev() {
+                    stack.push((child, child_depth, child_emit));
+                }
             }
         }
     }
 
     let mut out = Vec::with_capacity(indices.len());
     let mut visited = HashSet::with_capacity(indices.len());
+    let mut stack = Vec::new();
     for root in roots {
-        walk(
+        walk_iterative(
             root,
-            0,
             processes,
             &children,
             collapsed,
             &mut visited,
-            true,
             false,
+            &mut stack,
             &mut out,
         );
     }
@@ -124,15 +119,14 @@ pub fn flatten_process_tree(
     // stranded nodes are emitted here. Collapse is ignored on this pass:
     // a collapsed cycle member must not hide its partner from the table.
     for &idx in indices {
-        walk(
+        walk_iterative(
             idx,
-            0,
             processes,
             &children,
             collapsed,
             &mut visited,
             true,
-            true,
+            &mut stack,
             &mut out,
         );
     }

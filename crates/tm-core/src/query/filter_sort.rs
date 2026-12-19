@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 
 use crate::model::{ProcessSnapshot, ProcessStatus};
 
-use super::unicode::{cmp_ignore_case, eq_ignore_case, nfc_fold_cow};
+use super::unicode::{cmp_ignore_case, nfc_fold_cow};
 
 /// Column the process table is sorted by.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -157,13 +157,49 @@ impl Filter {
 
     /// Returns `true` when the process passes every active filter.
     pub fn matches(&self, process: &ProcessSnapshot) -> bool {
+        CompiledFilter::new(self).matches(process)
+    }
+}
+
+/// Pre-folded representation of a [`Filter`] reused across every row in a
+/// [`filter_and_sort`] pass so query tokens and user filters are normalised
+/// once per query instead of once per process.
+struct CompiledFilter<'a> {
+    min_cpu_percent: Option<f32>,
+    min_memory_bytes: Option<u64>,
+    min_virtual_memory_bytes: Option<u64>,
+    status: Option<ProcessStatus>,
+    user: Option<Cow<'a, str>>,
+    tokens: Vec<(&'a str, Cow<'a, str>)>,
+}
+
+impl<'a> CompiledFilter<'a> {
+    fn new(filter: &'a Filter) -> Self {
+        let query = filter.text.trim();
+        let tokens = if query.is_empty() {
+            Vec::new()
+        } else {
+            query
+                .split_whitespace()
+                .map(|token| (token, nfc_fold_cow(token)))
+                .collect()
+        };
+        Self {
+            min_cpu_percent: filter.min_cpu_percent.filter(|min_cpu| min_cpu.is_finite()),
+            min_memory_bytes: filter.min_memory_bytes,
+            min_virtual_memory_bytes: filter.min_virtual_memory_bytes,
+            status: filter.status,
+            user: filter.user.as_deref().map(nfc_fold_cow),
+            tokens,
+        }
+    }
+
+    fn matches(&self, process: &ProcessSnapshot) -> bool {
         if let Some(min_cpu) = self.min_cpu_percent {
             // Normalise the process value only: a negative threshold (e.g. -1.0)
-            // must still match processes displayed as 0.0%. A non-finite
-            // threshold is not a usable bound: NaN makes every comparison
-            // false and ±Infinity would exclude every finite process, so treat
-            // it as if the field were unset rather than changing the table.
-            if min_cpu.is_finite() && normalise_percent(process.cpu_percent) < min_cpu {
+            // must still match processes displayed as 0.0%. Non-finite
+            // thresholds were already filtered out in `CompiledFilter::new`.
+            if normalise_percent(process.cpu_percent) < min_cpu {
                 return false;
             }
         }
@@ -182,32 +218,22 @@ impl Filter {
                 return false;
             }
         }
-        if let Some(user) = &self.user {
-            if !process
-                .user
-                .as_deref()
-                .is_some_and(|process_user| eq_ignore_case(process_user, user))
-            {
+        if let Some(expected_user) = &self.user {
+            if !process.user.as_deref().is_some_and(|process_user| {
+                nfc_fold_cow(process_user).as_ref() == expected_user.as_ref()
+            }) {
                 return false;
             }
         }
 
-        let query = self.text.trim();
-        if query.is_empty() {
+        if self.tokens.is_empty() {
             return true;
         }
-        // Fold each token and each haystack exactly once per call. Folding per
-        // search again (as `contains_ignore_case` did) re-normalised the same
-        // token and process strings for every field and every token.
-        let tokens: Vec<(&str, Cow<'_, str>)> = query
-            .split_whitespace()
-            .map(|token| (token, nfc_fold_cow(token)))
-            .collect();
         let name = nfc_fold_cow(&process.name);
         let command = nfc_fold_cow(&process.command);
         let user = process.user.as_deref().map(nfc_fold_cow);
         let pid = process.key.pid.to_string();
-        tokens.iter().all(|(token, folded_token)| {
+        self.tokens.iter().all(|(token, folded_token)| {
             let folded_token: &str = folded_token;
             name.contains(folded_token)
                 || command.contains(folded_token)
@@ -228,10 +254,11 @@ pub fn filter_and_sort(
     filter: &Filter,
     sort: SortSpec,
 ) -> Vec<usize> {
+    let compiled = CompiledFilter::new(filter);
     let mut indices: Vec<usize> = processes
         .iter()
         .enumerate()
-        .filter(|(_, process)| filter.matches(process))
+        .filter(|(_, process)| compiled.matches(process))
         .map(|(index, _)| index)
         .collect();
 
