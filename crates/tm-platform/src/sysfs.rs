@@ -8,7 +8,9 @@ use tm_core::model::BatteryState;
 use tm_core::model::{cgroup_label, BatterySnapshot, PowerSource, ProcessKey};
 use tm_core::model::{PowerSnapshot, ProcessCgroup};
 #[cfg(target_os = "linux")]
-use tm_core::sanitize::{sanitize_display, MAX_NAME_CHARS};
+use tm_core::sanitize::sanitize_display;
+#[cfg(any(target_os = "linux", test))]
+use tm_core::sanitize::MAX_NAME_CHARS;
 
 #[cfg(any(target_os = "linux", test))]
 const MAX_SYSFS_BYTES: u64 = 4 * 1024;
@@ -181,6 +183,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     use sysinfo::Pid;
     use tm_core::model::PowerSource;
+    #[cfg(target_os = "linux")]
     use tm_core::port::SystemProbe;
 
     #[test]

@@ -10,6 +10,7 @@ pub(crate) type DiskSectorMap = HashMap<String, (u64, u64)>;
 const DISKSTATS_SECTOR_BYTES: u128 = 512;
 
 /// Parses `/proc/diskstats` into a map of `device_name -> (sectors_read, sectors_written)`.
+#[cfg(any(target_os = "linux", test))]
 fn parse_proc_diskstats(content: &str) -> HashMap<String, (u64, u64)> {
     let mut map = HashMap::new();
     for line in content.lines() {
