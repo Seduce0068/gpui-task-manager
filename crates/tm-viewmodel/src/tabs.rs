@@ -130,7 +130,7 @@ impl TabBarState {
     /// Returns `true` when at least one tab exists to the right of `index`.
     #[must_use]
     pub fn can_close_right(&self, index: usize) -> bool {
-        index + 1 < self.tabs.len()
+        index.saturating_add(1) < self.tabs.len()
     }
 
     /// Records the live dashboard view state onto the active tab before
@@ -263,7 +263,7 @@ impl TabBarState {
             return None;
         }
         let active_changed = self.active_index > index;
-        self.tabs.truncate(index + 1);
+        self.tabs.truncate(index.saturating_add(1));
         if active_changed {
             self.active_index = index;
             self.tabs.get(self.active_index)
@@ -428,5 +428,15 @@ mod tests {
         assert!(bar.close_right(1).is_none());
         assert_eq!(bar.len(), 2);
         assert_eq!(bar.active_index(), 0);
+    }
+
+    #[test]
+    fn close_right_handles_usize_max_without_overflow_or_emptying_tabs() {
+        let mut bar = TabBarState::default();
+        bar.add_new(SortSpec::default(), false, true);
+        assert!(!bar.can_close_right(usize::MAX));
+        assert!(bar.close_right(usize::MAX).is_none());
+        assert_eq!(bar.len(), 2);
+        assert_eq!(bar.active_index(), 1);
     }
 }
