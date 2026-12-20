@@ -7,6 +7,7 @@
 //! executor, so the UI thread never blocks on `/proc` reads.
 
 mod actions;
+mod details;
 mod input;
 mod model;
 mod overlays;
