@@ -116,6 +116,10 @@ criteria = "baseline-unreviewed"
 version = "2.6.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.async-io]]
+version = "2.7.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.async-lock]]
 version = "3.5.0"
 criteria = "baseline-unreviewed"
@@ -192,6 +196,10 @@ criteria = "baseline-unreviewed"
 version = "0.12.2"
 criteria = "baseline-unreviewed"
 
+[[exemptions.block-buffer]]
+version = "0.12.3"
+criteria = "baseline-unreviewed"
+
 [[exemptions.block-padding]]
 version = "0.4.2"
 criteria = "baseline-unreviewed"
@@ -250,6 +258,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.cc]]
 version = "1.14.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.cc]]
+version = "1.15.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.cfg-if]]
@@ -841,6 +853,10 @@ criteria = "baseline-unreviewed"
 version = "0.3.26"
 criteria = "baseline-unreviewed"
 
+[[exemptions.inventory]]
+version = "0.3.27"
+criteria = "baseline-unreviewed"
+
 [[exemptions.itertools]]
 version = "0.14.0"
 criteria = "baseline-unreviewed"
@@ -899,6 +915,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.kurbo]]
 version = "0.13.1"
+criteria = "baseline-unreviewed"
+
+[[exemptions.kurbo]]
+version = "0.13.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.lazy_static]]
@@ -1405,6 +1425,10 @@ criteria = "baseline-unreviewed"
 version = "1.9.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.rangemap]]
+version = "1.10.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.rav1e]]
 version = "0.8.1"
 criteria = "baseline-unreviewed"
@@ -1635,6 +1659,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.smallvec]]
 version = "1.16.6"
+criteria = "baseline-unreviewed"
+
+[[exemptions.smallvec]]
+version = "1.16.7"
 criteria = "baseline-unreviewed"
 
 [[exemptions.smol]]
@@ -2242,8 +2270,16 @@ criteria = "baseline-unreviewed"
 version = "6.6.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zbus]]
+version = "6.7.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zbus_macros]]
 version = "6.6.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zbus_macros]]
+version = "6.7.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zbus_utils]]
