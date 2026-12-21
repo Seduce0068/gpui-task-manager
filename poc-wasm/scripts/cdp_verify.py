@@ -46,15 +46,15 @@ BUTTON_POINT = (1080.0 / 1200.0, 622.0 / 800.0)
 
 def rect_expr(selector: str) -> str:
     """セレクタの getBoundingClientRect() を返す JS 式を組み立てる。"""
-    return """(() => {
-  const el = document.querySelector(%s);
+    return f"""(() => {{
+  const el = document.querySelector({json.dumps(selector)});
   if (!el) return null;
   const r = el.getBoundingClientRect();
-  return {
+  return {{
     x: r.x, y: r.y, width: r.width, height: r.height,
     left: r.left, top: r.top, right: r.right, bottom: r.bottom,
-  };
-})()""" % json.dumps(selector)
+  }};
+}})()"""
 
 
 def center_from_rect(rect: dict | None) -> tuple[float, float] | None:
@@ -75,10 +75,10 @@ def relative_point(rect: dict, fx: float, fy: float) -> tuple[float, float]:
     )
 
 
-async def element_rect(cdp: "CDP", selector: str) -> dict:
+async def element_rect(cdp: CDP, selector: str) -> dict:
     rect = await cdp.evaluate(rect_expr(selector))
     if not isinstance(rect, dict):
-        raise RuntimeError(f"DOM 要素が見つかりません: {selector}")
+        raise RuntimeError(f"DOM 要素が見つかりません: {selector}")  # noqa: TRY004 - CDP result check, not argument validation
     return rect
 
 

@@ -44,7 +44,7 @@
 
 ## 2026-11-14（GitHub 公開）
 
-- リポジトリ: https://github.com/Seduce0068/gpui-task-manager （**private**）
+- リポジトリ: <https://github.com/Seduce0068/gpui-task-manager> （**private**）
 - 公開用の `main` はクリーンな1コミット（旧履歴はローカルの `master` / `archive/master` に保持、
   push していない）。
 - CI（run 43604507187）: **成功**。gates（fmt / check / test / clippy / cargo audit）7m02s、
@@ -162,7 +162,6 @@
   cargo test -q && cargo check -q`、`cargo fmt --all --check`、
   `cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace -q`。
 
-
 ## 2026-11-15（cargo-vet 導入準備・デモコンポーネントテスト）
 
 - `cargo-vet` 導入準備メモ `notes/cargo-vet-adoption.md` を追加。
@@ -217,7 +216,6 @@
 - `cargo clippy -p tm-platform --all-targets -- -D warnings`（pass）
 - `cargo run -q -p tm-agent -- --demo --once` で components JSON 出力を確認
 
-
 ## 2026-11-15（運用拡張項目の再確認・cargo-vet評価軸追記）
 
 - GitHub/CI 運用を再確認（事実）:
@@ -234,7 +232,6 @@
 - コード変更なし（文書のみ）。`git diff` で変更内容を確認。
 - `gh label list --repo Seduce0068/gpui-task-manager --limit 50`、`gh api repos/Seduce0068/gpui-task-manager/branches/main/protection`（`403`）、`.github/workflows/ci.yml` / `.github/dependabot.yml` / `deny.toml` / `scripts/generate-sbom.sh` の存在と内容を確認。
 
-
 ## 2026-11-15（詳細パネルの空センサーラベルフォールバック）
 
 - native/web の詳細パネルで、サニタイズ等により `component.label` が空文字の場合に `"センサー"` を表示するフォールバックを追加（概要カードの既存挙動と整合）。
@@ -247,7 +244,6 @@
 - `cargo check -p gpui-task-manager -q`
 - `cargo check --manifest-path web/Cargo.toml -q`
 - `cargo test --manifest-path web/Cargo.toml -q`（7 passed）
-
 
 ## 2026-11-15（概要カードの空センサーラベル表記を統一）
 

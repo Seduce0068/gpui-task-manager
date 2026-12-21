@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import json
 import pathlib
 import shutil
@@ -57,15 +58,15 @@ FILTER_SELECTOR = "textarea"  # IME ミラー = 絞り込み欄の DOM 表現
 
 def rect_expr(selector: str) -> str:
     """セレクタの getBoundingClientRect() を返す JS 式を組み立てる。"""
-    return """(() => {
-  const el = document.querySelector(%s);
+    return f"""(() => {{
+  const el = document.querySelector({json.dumps(selector)});
   if (!el) return null;
   const r = el.getBoundingClientRect();
-  return {
+  return {{
     x: r.x, y: r.y, width: r.width, height: r.height,
     left: r.left, top: r.top, right: r.right, bottom: r.bottom,
-  };
-})()""" % json.dumps(selector)
+  }};
+}})()"""
 
 
 def center_from_rect(rect: dict | None) -> tuple[float, float] | None:
@@ -92,7 +93,7 @@ def filter_crop(rect: dict) -> dict:
 async def element_rect(cdp: CDP, selector: str) -> dict:
     rect = await cdp.evaluate(rect_expr(selector))
     if not isinstance(rect, dict):
-        raise RuntimeError(f"DOM 要素が見つかりません: {selector}")
+        raise RuntimeError(f"DOM 要素が見つかりません: {selector}")  # noqa: TRY004 - CDP result check, not argument validation
     return rect
 
 
@@ -280,7 +281,7 @@ def start_http_server(dist: pathlib.Path, port: int) -> subprocess.Popen:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=1):
                 return process
-        except Exception:
+        except (OSError, ValueError):
             time.sleep(0.25)
     raise RuntimeError("静的サーバが起動しません")
 
@@ -311,7 +312,7 @@ def start_chrome(port: int, profile: pathlib.Path) -> tuple[subprocess.Popen, st
                 browser = version.get("Browser", "")
                 print(f"  chrome: {browser}")
                 return process, browser
-        except Exception:
+        except (OSError, ValueError):
             time.sleep(0.25)
     raise RuntimeError("Chrome が起動しません")
 
@@ -583,10 +584,8 @@ async def main() -> int:
         print(f"evidence: {args.evidence}")
         return 0 if not failed else 1
     finally:
-        try:
+        with contextlib.suppress(Exception):
             await cdp.ws.close()
-        except Exception:
-            pass
         for process in (chrome, http_server):
             try:
                 process.send_signal(signal.SIGTERM)

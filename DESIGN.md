@@ -512,7 +512,7 @@ URL フラグメントでトークンを渡し、`fetch` の `Authorization: Bea
 | AC-13 | ブラウザ版 / ネイティブ版で日本語 IME の変換中は絞り込まず、確定後に反映される | CDP composition 検証 + `TM_DEBUG_IME=1` |
 | AC-14 | Windows / macOS ターゲットでワークスペースが型検査できる | `cargo check --target` + CI |
 | AC-15 | cargo-deny がルート / web とも成功する | `cargo deny check` |
-| AC-16 | 表示設定が保存され、再起動後に復元される（ネイティブ / ブラウザ） | 実機 + CDP（`cdp_verify_settings.py`）
+| AC-16 | 表示設定が保存され、再起動後に復元される（ネイティブ / ブラウザ） | 実機 + CDP（`cdp_verify_settings.py`） |
 | AC-17 | root 権限なしで DEB を生成でき、展開バイナリが起動する | `build-deb.sh` + `dpkg-deb -x` |
 
 ### 12.1 AC-12 検証マトリクス

@@ -41,7 +41,7 @@ status: draft
 ### 2.1 基本属性と活発度
 
 | 候補 | 言語 / UI スタック | ライセンス | プラットフォーム | Web / wasm | ★ | 最終コミット | 最新リリース | contrib. |
-|---|---|---|---|---:|---|---:|---|---:|---:|
+| --- | --- | --- | --- | ---: | --- | ---: | --- | ---: |
 | btop | C++23 / 端末（ncurses 系） | Apache-2.0 | Linux, macOS, BSD 系 | なし | 35,392 | 2026-11-11 | v1.4.8 (2026-10-25) | 191 |
 | bottom (btm) | Rust / ratatui + crossterm | MIT | Linux, macOS, Windows | なし | 14,191 | 2026-11-14 | 0.15.0 (2026-11-01) | 98 |
 | zenith | Rust / ratatui + crossterm | MIT | Linux, macOS | なし | 3,070 | 2026-10-01 | 0.15.1 (2026-09-02) | 23 |

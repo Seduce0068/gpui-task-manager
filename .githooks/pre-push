@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Pre-push lint gate for ruff / rumdl / shellcheck / biome.
+# This hook is not wired via core.hooksPath so it does not conflict with
+# pre-commit. Install it manually when needed:
+#   ln -sf ../../.githooks/pre-push .git/hooks/pre-push
+set -u -o pipefail
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${repo_root}" || exit 1
+
+status=0
+skipped=0
+
+warn_skip() {
+  printf 'pre-push lint: WARN: %s (%s); skipping\n' "$1" "$2" >&2
+  skipped=$((skipped + 1))
+}
+
+run_check() {
+  local tool="$1"
+  shift
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    warn_skip "${tool}" "not installed or cache missing"
+    return 0
+  fi
+  printf 'pre-push lint: %s\n' "${tool}"
+  if ! "$@"; then
+    status=1
+  fi
+}
+
+run_check ruff ruff check --no-cache --exclude target --exclude web/target --exclude .git .
+
+if command -v shellcheck >/dev/null 2>&1; then
+  mapfile -t shell_files < <(git ls-files '*.sh')
+  if [ "${#shell_files[@]}" -gt 0 ]; then
+    run_check shellcheck shellcheck "${shell_files[@]}"
+  fi
+else
+  warn_skip shellcheck "not installed or cache missing"
+fi
+
+run_check rumdl rumdl check --no-code-block-tools --no-cache .
+run_check biome biome check --error-on-warnings .
+
+if [ "${skipped}" -gt 0 ]; then
+  printf 'pre-push lint: %d tool(s) skipped (warning only)\n' "${skipped}" >&2
+fi
+exit "${status}"
