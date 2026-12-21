@@ -90,13 +90,9 @@ status: current
 - [x] Windows taskkill 意味論と PID 保護（R2X-P5〜P8）— エラー分類、Users 更新、
       capability の実収集反映を追加。
 - [x] 重複ヘッダ拒否・Host 不一致・stale 表示（dcd9e9c / dde9bcd）。
-
 - [x] R3-S02B `app::new()` の暗黙デモ分岐を除去し明示エラーへ統一
-
 - [x] R1-D02B RESEARCH.md §8 の未確認4・8を解消済みとして本文へ反映
-
 - [x] R1S-OPS-13 web supply-chain とドキュメントを baseline-unreviewed 方針へ統一
-
 - [x] R1-I06B プリセット / 選択プロセス スパークラインを Web UI へ配線（DOM proof は末尾追加のみ）
 - [x] R1-I10B 電源・サンプリング・cgroup を SystemSnapshot / 両 shell へ接続
 

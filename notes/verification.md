@@ -371,7 +371,6 @@ bash packaging/linux/build-deb.sh --skip-build # 既存バイナリから再パ�
 - CI ゲート化: 未実施。共通ワークフロー（`Seduce0068/workflows` `rust-gates.yml@v1`）側での対応可否を先に検討する。
 - 当面の代替/併用: `cargo audit`、`cargo-deny`、CycloneDX SBOM（`scripts/generate-sbom.sh` / CI `sbom` ジョブ）。
 
-
 ## 2026-11-15（運用拡張項目の再確認・cargo-vet評価軸追記）
 
 - GitHub 運用（再確認）:
@@ -537,7 +536,6 @@ TM_DEBUG_IME: committed filter="日本語" composing=false field="日本語"
 - 制約（変更なし）: これはデバッグフックによる `FilterInput` の状態遷移と Dashboard 反映の検証であり、
   **実 IME（IBus / fcitx5）の Wayland text-input-v3 / X11 XIM 経路は未検証**。
   実 IME での手動確認には日本語入力メソッドのインストールと対話操作が必要。
-
 
 ## 2026-11-16（Wayland text-input-v3 プロトコルレベルの観察）
 
@@ -797,6 +795,7 @@ API で明確にした。
 
 - M5（過去のスクリーンショットと `verification.md` の数値差）: 動的な値のため、
   該当箇所は「画像参照」に寄せて再取得時に更新する方針（画像と文章を同時更新）。
+
 - s1（シリアル処理によるローカル可用性）・s2（Host ヘッダ検証）・s3（CORS 範囲の記述差）:
   エージェントの設計判断が必要なため、次回以降に検討する。
 
@@ -1134,7 +1133,7 @@ FAIL: 保存スキーマが想定どおり（実際: ['details_visible','interva
   web/dist（8091）＋ ヘッドレス Chrome（CDP 9223）でライブ接続を再検証:
   - ライブモード: `{"failures": [], "passed": true}`
     （mode=live / rows=500 / 14 GET すべて Authorization 付き /
-     CORS プリフライト 1 回 / トークン URL 非含有）。
+    CORS プリフライト 1 回 / トークン URL 非含有）。
   - エラー時モード（`--expect-agent-error`、`--label live-error`）: `passed: true`
     （mode=live のまま / live_error=1 / rows=0、デモへフォールバックしない）。
 - 最初にエラー時モードをフラグ無しで実行し 4 件 FAIL が出たが、
@@ -1497,7 +1496,6 @@ app クレートはテスト対象外という既存設計を尊重し、テス�
 - **見送り（子の提案を判断で却下）**: probe-cdp の CDP 独立ジョブ追加（実装量大・
   flaky 要因多数、約 2〜4 分の CI 時間増）、probe-timeout の wasm fetch watchdog
   （future 破棄が network abort にならず orphan fetch が残る、設計判断が必要）。
-
 - 実機: `tm-agent --once --demo --redact` で mount_point が伏せられた値になることを確認
   （デモは `/` と `/home` のみで home 配下例なし、ユニットテストでカバー）。
 - workspace **209 passed**（件数不変、既存テスト拡張）/ clippy / rustdoc OK。
@@ -1524,7 +1522,6 @@ Runtime Proof で取捨選択していた（親はその結果も仮説として
 - R4-A02（8MiB upfront 確保）は `body.take(8MiB)` の実装を確認し「対応済み相当」と判定。
 - CDP CI 接続 / wasm watchdog / per-signal capability / 更新間隔 UI は設計判断または
   flaky 要因を伴うため再度見送り。
-
 - 新たな不整合として `NOTICE.md:31` が「Apache License 2.0」のまま
   （fdf6f62 で AGPL 移行済み）であることを記録（次ラウンド候補）。
 
@@ -1602,7 +1599,7 @@ Runtime Proof で取捨選択していた（親はその結果も仮説として
    （8 件成功を確認。SIGSEGV は main.rs に限定されることが判明）。
 
 - 子の指摘で見送り: SECURITY.md:114 の文言は方針判断、copyright の
-   common-licenses 記述は Debian 一般の真偽未確認のため保留。
+  common-licenses 記述は Debian 一般の真偽未確認のため保留。
 
 - tm-core 88 → **89**、tm-agent 57 → **58**、app 11 → **12**、
   workspace **214 passed** / clippy / deny / rustdoc / check.sh 全ゲート成功。
@@ -1649,7 +1646,6 @@ CDP 契约上マスク不可のため、いずれも親の判断として保留�
   マスクせず SECURITY.md の約束と不一致（スクリーンショット経由の漏えい）。
   tm-core 共通化の提案を記録し、次ラウンドの実装候補とする。
   ADR-021（AGPL 移行）の追加、ADR-011 の superseded 扱いも判断待ち。
-
 - workspace 216 passed / clippy / markdownlint（増分ゼロ）成功。
 
 ## 2026-11-18（エージェント並列調査 第9弾 → app redact を agent と共通化）
@@ -1672,7 +1668,6 @@ Runtime Proof で確認してから実装:
   なので app では `&mut` を要求する `redact_snapshot` を使わず pure 関数のみ。
   ids は redact 前に clone して所有させ borrow 競合・順序依存を回避。
   IF 名・センサー名は `is_virtual_interface()` の回帰リスクで意図的に非対象。
-
 - tm-core 90 → **94**、workspace **220 passed** / clippy / rustdoc 成功。
   ネイティブ `--demo --redact` 起動スモークも成功。
 
@@ -1693,7 +1688,6 @@ Runtime Proof で確認してから実装:
   履歴保持の制約を優先）。frontmatter は慣例どおり未更新。
 - **SECURITY.md:114** の「ライセンス（Apache-2.0 互換）」を
   `deny.toml` の `[licenses].allow`（AGPL 互換）を参照する文言へ修正。
-
 - workspace 220 passed / markdownlint（DESIGN 51 / SECURITY 9、増分ゼロ）成功。
 
 ## 2026-11-18（エージェント並列調査 第11弾 → 一時停止・初回warm-up・503コメント）
@@ -1790,7 +1784,7 @@ Space parity は設計判断／CDP 証跡更新を伴うため保留。
    約束（公開スクリーンショット）に反していた。3 箇所を統一。
 3. **HTTP ヘッダ名の空白／obs-fold**: `name.trim()` により `Host : x` や
    CRLF で始まる折り返しの `Authorization` 行が受理されていた
-   （RFC 9110 §5.1 MUST 違反、   子が /tmp で Runtime Proof）。trim を廃止し、ヘッダ値の C0/DEL も拒否。
+   （RFC 9110 §5.1 MUST 違反、 子が /tmp で Runtime Proof）。trim を廃止し、ヘッダ値の C0/DEL も拒否。
    実機で両ケースが 400、正規 healthz が 200 であることを確認。
 
 **保留**: persistent status の上書き（1 行ステータスで最新エラー優先という
