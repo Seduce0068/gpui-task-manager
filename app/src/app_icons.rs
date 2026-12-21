@@ -599,6 +599,10 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
     let exec_l = extract_exec_basename(command).unwrap_or_default();
     let cmd_l = command.to_ascii_lowercase();
 
+    if name_full.contains("crashpad") || exec_l.contains("crashpad") {
+        return true;
+    }
+
     // Known browser / Electron / runtime helper & child process names
     // (including 15-byte Linux /proc/<pid>/comm truncations such as
     // "Isolated Web Co" and "Privileged Cont").
@@ -701,6 +705,22 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
         "cmake",
         "ninja",
         "make",
+        "npm",
+        "npx",
+        "pnpm",
+        "pnpx",
+        "yarn",
+        "corepack",
+        "bun",
+        "bunx",
+        "deno",
+        "node",
+        "nodejs",
+        "uv",
+        "uvx",
+        "pip",
+        "pip3",
+        "pipx",
         "gopls",
         "clangd",
         "pylsp",
@@ -1098,6 +1118,49 @@ Categories=Network;WebBrowser;
             .is_foreground_app());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn crashpad_helpers_and_cli_runners_stay_background() {
+        let index = DesktopIconIndex::default();
+
+        for (name, command) in [
+            (
+                "msedge_crashpad",
+                "/opt/microsoft/msedge/msedge --type=utility --crashpad-handler",
+            ),
+            (
+                "chrome_crashpad_handler",
+                "/opt/google/chrome/chrome_crashpad_handler --no-periodic-tasks",
+            ),
+            (
+                "electron_crashpad",
+                "/usr/lib/electron/electron --crashpad-handler-pid=1",
+            ),
+            (
+                "npm exec chrome-devtools-mcp",
+                "npm exec chrome-devtools-mcp",
+            ),
+            ("node", "node /tmp/chrome-runner.js"),
+        ] {
+            assert!(
+                is_background_child_or_daemon(name, command),
+                "{name} / {command} must be classified as background"
+            );
+            let resolved = index.resolve(name, command);
+            assert!(
+                !resolved.is_app,
+                "{name} / {command} must not be classified as an app"
+            );
+        }
+
+        let msedge = index.resolve(
+            "msedge",
+            "/opt/microsoft/msedge/msedge --profile-directory=Default",
+        );
+        assert!(msedge.is_app);
+        let chrome = index.resolve("chrome", "/opt/google/chrome/chrome");
+        assert!(chrome.is_app);
     }
 
     #[test]
