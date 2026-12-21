@@ -40,7 +40,7 @@ impl Dashboard {
         };
         if self.is_protected(key) {
             self.set_status(
-                "PID 1 と自分自身は操作できません（安全のため保護されています）",
+                "PID 0・PID 1 と自分自身は操作できません（安全のため保護されています）",
                 true,
             );
             return;
@@ -152,6 +152,23 @@ mod tests {
         });
         assert!(dashboard.pending_kill().is_none());
         assert!(dashboard.status().expect("status").is_error);
+
+        // PID 0 is protected too, and the refusal message names it explicitly.
+        let mut with_pid_zero = demo_snapshot(1);
+        with_pid_zero.processes.push(tm_core::ProcessSnapshot {
+            key: ProcessKey::new(0, 0),
+            name: "pid-zero".to_string(),
+            ..tm_core::ProcessSnapshot::default()
+        });
+        dashboard.ingest(with_pid_zero);
+        dashboard.apply(Command::RequestSignal {
+            key: ProcessKey::new(0, 0),
+            signal: Signal::Terminate,
+        });
+        assert!(dashboard.pending_kill().is_none());
+        let status = dashboard.status().expect("status");
+        assert!(status.is_error);
+        assert!(status.text.contains("PID 0"), "{}", status.text);
 
         // The app itself is protected.
         let self_key = dashboard

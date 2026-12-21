@@ -848,7 +848,9 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("tm-app-icons-{label}-{nanos}"));
         fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        // Symlinked desktop files need an absolute target: with a relative
+        // TMPDIR a relative target would resolve against the link's directory.
+        fs::canonicalize(&dir).expect("canonicalize temp dir")
     }
 
     #[test]

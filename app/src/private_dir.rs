@@ -1,10 +1,10 @@
 //! Creates a private directory chain resilient to a restrictive `umask`.
 //!
-//! Mirrors `agent/src/private_dir.rs`: `create_dir_all` would apply `umask
-//! 0777` to every component, leaving an untraversable `0000` chain. On Unix we
-//! set `0700` on every component we create. Pre-existing ancestors are left
-//! untouched, while the leaf and any component won by a concurrent starter
-//! (EEXIST) are normalised to `0700` after verifying they are directories.
+//! `create_dir_all` would apply `umask 0777` to every component, leaving an
+//! untraversable `0000` chain. On Unix we set `0700` on every component we
+//! create. Pre-existing ancestors are left untouched, while the leaf and any
+//! component won by a concurrent starter (EEXIST) are normalised to `0700`
+//! after verifying they are directories.
 //!
 //! A regular file at a path we are about to chmod is refused with
 //! `InvalidInput`; its permissions and contents are never modified.

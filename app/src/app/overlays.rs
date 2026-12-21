@@ -153,6 +153,8 @@ impl TaskManagerApp {
             ("Ctrl+F / Cmd+F", "絞り込み入力"),
             ("Tab / Shift+Tab", "フィルタ・一覧・詳細のフォーカス移動"),
             ("Ctrl+K / Cmd+K", "選択プロセスの終了"),
+            ("Ctrl+T / Cmd+T", "新しいタブを追加"),
+            ("Ctrl+W / Cmd+W", "現在のタブを閉じる"),
             ("F2", "詳細パネルの表示切替"),
             ("F5", "今すぐ更新"),
             ("Ctrl+, / Cmd+,", "設定画面を開く / 閉じる"),
@@ -652,7 +654,7 @@ impl TaskManagerApp {
                                             palette().green,
                                         ),
                                         UpdateStatus::Error(err) => {
-                                            (format!("エラー: {err}"), palette().red)
+                                            (self.display(&format!("エラー: {err}")), palette().red)
                                         }
                                     };
                                     let is_available =

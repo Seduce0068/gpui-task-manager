@@ -183,7 +183,7 @@ impl<'a> RequestTrace<'a> {
     /// `request.path`, never the raw target with its query string.
     pub fn begin(metrics: &'a Metrics, method: &str, path: &str) -> Self {
         let id = metrics.next_request_id();
-        emit(
+        crate::logging::emit(
             Level::Info,
             "http.request.start",
             json!({ "request_id": id, "method": method, "path": path }),
@@ -210,7 +210,7 @@ impl<'a> RequestTrace<'a> {
         }
         self.status = Some(status);
         self.metrics.record_response(status);
-        emit(
+        crate::logging::emit(
             Level::Info,
             "http.request.end",
             json!({
@@ -397,5 +397,37 @@ mod tests {
         assert_eq!(legacy.code(), 1);
         assert_eq!(legacy.category(), ExitCategory::Internal);
         assert_eq!(legacy.message(), "unknown failure");
+    }
+
+    #[test]
+    fn request_traces_are_filtered_by_the_logging_threshold() {
+        let production = include_str!("telemetry.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section");
+        let begin = production
+            .split("pub fn begin(")
+            .nth(1)
+            .expect("begin")
+            .split("pub fn begin_unknown(")
+            .next()
+            .expect("begin block");
+        let finish = production
+            .split("pub fn finish(")
+            .nth(1)
+            .expect("finish")
+            .split("impl Drop for RequestTrace")
+            .next()
+            .expect("finish block");
+        assert!(begin.contains("crate::logging::emit("));
+        assert!(finish.contains("crate::logging::emit("));
+        assert!(
+            begin.find("crate::logging::emit(").unwrap()
+                < begin.find("\"http.request.start\"").unwrap()
+        );
+        assert!(
+            finish.find("crate::logging::emit(").unwrap()
+                < finish.find("\"http.request.end\"").unwrap()
+        );
     }
 }

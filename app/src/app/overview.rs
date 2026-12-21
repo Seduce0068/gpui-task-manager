@@ -296,7 +296,7 @@ impl TaskManagerApp {
                 let label = if component.label.is_empty() {
                     "センサー".to_string()
                 } else {
-                    component.label.clone()
+                    self.display(&component.label)
                 };
                 let value = match (
                     component.temperature_c,

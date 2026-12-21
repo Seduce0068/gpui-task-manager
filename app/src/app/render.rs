@@ -154,7 +154,7 @@ impl TaskManagerApp {
                 let has_filter = if is_active {
                     self.dashboard.filter().is_active()
                 } else {
-                    !tab.filter.is_empty()
+                    tab.filter_active
                 };
                 let is_tree = if is_active {
                     self.dashboard.tree_view()

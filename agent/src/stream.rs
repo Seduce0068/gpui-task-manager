@@ -68,6 +68,13 @@ impl StreamBroadcaster {
         seq
     }
 
+    /// Latest published sequence number, used by a new subscriber to skip a
+    /// frame cached from an earlier stream session.
+    fn current_seq(&self) -> u64 {
+        let state = self.inner.lock().unwrap_or_else(|err| err.into_inner());
+        state.seq
+    }
+
     /// Waits until a frame newer than `last_seq` is available (or `timeout`
     /// elapses), returning `(new_seq, frame)`.
     fn recv_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, Arc<String>)> {
@@ -405,15 +412,15 @@ pub(crate) fn handle_stream_connection(
         return http::write_response(stream, &response);
     }
     let _stream_slot = StreamSlot(state);
-    trace.finish(200);
     write_sse_head(stream, allowed_origin)?;
+    trace.finish(200);
 
     // No request body is expected; disable the read deadline so the socket
     // stays idle while events are pushed. The write deadline still bounds each
     // individual `write_all` below.
     stream.set_read_timeout(None)?;
+    let mut last_seq = state.broadcaster.current_seq();
     ensure_stream_producer(state);
-    let mut last_seq = 0u64;
     let wait_timeout = state
         .stream_interval
         .saturating_mul(2)
@@ -598,6 +605,48 @@ mod tests {
         assert!(
             Arc::ptr_eq(&frame_a, &frame_b),
             "concurrent SSE subscribers must share the exact same formatted frame allocation"
+        );
+    }
+
+    #[test]
+    fn new_subscriber_does_not_receive_a_cached_frame_from_a_previous_session() {
+        let broadcaster = StreamBroadcaster::new();
+        broadcaster.publish(sse_event("snapshot", "{\"session\":\"old\"}"));
+        let last_seq = broadcaster.current_seq();
+        assert!(
+            broadcaster
+                .recv_next(last_seq, Duration::from_millis(20))
+                .is_none(),
+            "a new subscriber must wait for a frame produced after it connected"
+        );
+        let seq = broadcaster.publish(sse_event("snapshot", "{\"session\":\"new\"}"));
+        let (received_seq, frame) = broadcaster
+            .recv_next(last_seq, Duration::from_millis(20))
+            .expect("new frame");
+        assert_eq!(received_seq, seq);
+        assert!(frame.contains("new"));
+    }
+
+    #[test]
+    fn stream_finishes_trace_only_after_the_sse_head_is_written() {
+        let production = include_str!("stream.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section");
+        let head = production
+            .find("write_sse_head(stream, allowed_origin)?;")
+            .expect("Write SSE head");
+        let finish = production
+            .find("trace.finish(200);")
+            .expect("finish trace 200");
+        assert!(
+            head < finish,
+            "a failed SSE head write must not be recorded as 200"
+        );
+        assert!(
+            !production.contains("let mut last_seq = 0u64;")
+                && production.contains("current_seq()"),
+            "new streams must start from the broadcaster's current sequence"
         );
     }
 

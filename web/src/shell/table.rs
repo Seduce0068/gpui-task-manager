@@ -409,6 +409,8 @@ impl TaskManagerApp {
             )
             .child(
                 div()
+                    .id("header-command")
+                    .role(Role::ColumnHeader)
                     .flex_1()
                     .min_w_0()
                     .text_xs()
@@ -611,6 +613,7 @@ impl TaskManagerApp {
                                     } else {
                                         "子プロセスを折りたたむ"
                                     })
+                                    .aria_expanded(!collapsed)
                                     .w(px(18.0))
                                     .h(px(18.0))
                                     .flex_shrink_0()

@@ -101,8 +101,19 @@ pub fn read_request_with_raw_head(
     read_head_with_timeout(stream, HEAD_TIMEOUT)
 }
 
-fn read_head_with_timeout(
-    stream: &mut TcpStream,
+/// Read source plus a way to bound the next blocking read.
+trait HeadRead: Read {
+    fn set_head_read_timeout(&mut self, timeout: Duration);
+}
+
+impl HeadRead for TcpStream {
+    fn set_head_read_timeout(&mut self, timeout: Duration) {
+        let _ = self.set_read_timeout(Some(timeout));
+    }
+}
+
+fn read_head_with_timeout<R: HeadRead>(
+    stream: &mut R,
     timeout: Duration,
 ) -> Result<Option<Request>, (ParseError, Vec<u8>)> {
     let mut buffer = Vec::with_capacity(1024);
@@ -125,7 +136,7 @@ fn read_head_with_timeout(
         }
         // Cap each blocking read at the remaining budget so a trickling peer
         // cannot overshoot `HEAD_TIMEOUT` by up to `READ_TIMEOUT`.
-        let _ = stream.set_read_timeout(Some(remaining.min(READ_TIMEOUT)));
+        stream.set_head_read_timeout(remaining.min(READ_TIMEOUT));
         let read = match stream.read(&mut chunk) {
             Ok(read) => read,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -139,9 +150,6 @@ fn read_head_with_timeout(
             }
             Err(_) => return Err((ParseError::Malformed, buffer)),
         };
-        if Instant::now() >= deadline {
-            return Err((ParseError::Timeout, buffer));
-        }
         if read == 0 {
             return if buffer.is_empty() {
                 Ok(None)
@@ -150,6 +158,22 @@ fn read_head_with_timeout(
             };
         }
         buffer.extend_from_slice(&chunk[..read]);
+        // A read that completed right at (or just after) the deadline may
+        // contain the final bytes of a valid head. Inspect the buffered bytes
+        // before classifying the request as a timeout.
+        if let Some(position) = find_header_end(&buffer) {
+            if position > MAX_HEADER_BYTES {
+                return Err((ParseError::TooLarge, buffer));
+            }
+            let parsed = parse_request(&buffer[..position]);
+            return parsed.map(Some).map_err(|error| (error, buffer));
+        }
+        if buffer.len() > MAX_HEADER_BYTES {
+            return Err((ParseError::TooLarge, buffer));
+        }
+        if Instant::now() >= deadline {
+            return Err((ParseError::Timeout, buffer));
+        }
     }
 }
 
@@ -853,6 +877,42 @@ mod tests {
             read_request_with_timeout(&mut server, Duration::from_millis(100)),
             Err(ParseError::Timeout)
         );
+    }
+
+    struct DelayedHeadReader {
+        data: Vec<u8>,
+        delay: Duration,
+        sent: bool,
+    }
+
+    impl Read for DelayedHeadReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.sent {
+                return Ok(0);
+            }
+            std::thread::sleep(self.delay);
+            self.sent = true;
+            let count = self.data.len().min(buf.len());
+            buf[..count].copy_from_slice(&self.data[..count]);
+            Ok(count)
+        }
+    }
+
+    impl HeadRead for DelayedHeadReader {
+        fn set_head_read_timeout(&mut self, _timeout: Duration) {}
+    }
+
+    #[test]
+    fn complete_head_read_after_the_deadline_is_parsed_before_timeout() {
+        let mut reader = DelayedHeadReader {
+            data: b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+            delay: Duration::from_millis(30),
+            sent: false,
+        };
+        let request = read_head_with_timeout(&mut reader, Duration::from_millis(5))
+            .expect("complete head must not be discarded as a timeout")
+            .expect("request");
+        assert_eq!(request.path, "/healthz");
     }
 
     #[test]

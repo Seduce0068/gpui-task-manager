@@ -157,10 +157,18 @@ fn case_dir(tag: &str) -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "gtm-concurrent-{}-{tag}-{nanos}",
         std::process::id()
-    ))
+    ));
+    if dir.is_absolute() {
+        dir
+    } else {
+        // Children receive this path via XDG_CONFIG_HOME, which settings.rs
+        // intentionally requires to be absolute; resolve a relative TMPDIR
+        // against the current directory before spawning them.
+        std::env::current_dir().expect("current dir").join(dir)
+    }
 }
 
 fn wait_for_markers(paths: &[PathBuf]) {

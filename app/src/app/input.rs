@@ -652,11 +652,6 @@ pub(super) fn key_action(
     }
 }
 
-/// Maps a key press while the confirmation dialog is open to a safe action.
-///
-/// A single Enter always cancels; confirming a signal requires Ctrl/Cmd+Enter or
-/// an explicit click on the confirm button. This is the safety-critical part of
-/// the dialog: an accidental Enter must never terminate a process.
 /// Safe keyboard actions available while the Settings modal is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsModalAction {
@@ -704,6 +699,11 @@ pub(super) fn finish_settings_commit(
     }
 }
 
+/// Maps a key press while the confirmation dialog is open to a safe action.
+///
+/// A single Enter always cancels; confirming a signal requires Ctrl/Cmd+Enter or
+/// an explicit click on the confirm button. This is the safety-critical part of
+/// the dialog: an accidental Enter must never terminate a process.
 pub(super) fn dialog_command(key: &str, modifiers: Modifiers) -> Option<Command> {
     match key {
         "escape" => Some(Command::CancelKill),

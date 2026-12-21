@@ -7,6 +7,8 @@
 
 use tm_core::SortSpec;
 
+use crate::FilterPresetId;
+
 /// Maximum number of simultaneously open view tabs.
 pub const MAX_VIEW_TABS: usize = 12;
 
@@ -22,6 +24,12 @@ pub struct ViewTab {
     pub title: String,
     /// Free-text process filter active in this tab.
     pub filter: String,
+    /// Whether any filter field (including a named preset) was active when the
+    /// tab was last synced, so inactive tabs can show the same badge as the
+    /// active tab.
+    pub filter_active: bool,
+    /// Built-in filter preset driving this tab, if any.
+    pub active_preset: Option<FilterPresetId>,
     /// Active sort column and direction for this tab.
     pub sort_spec: SortSpec,
     /// Whether the process list renders as a parent-child tree.
@@ -44,6 +52,8 @@ impl ViewTab {
             id,
             title: title.into(),
             filter: String::new(),
+            filter_active: false,
+            active_preset: None,
             sort_spec,
             tree_view,
             details_visible,
@@ -142,9 +152,32 @@ impl TabBarState {
         tree_view: bool,
         details_visible: bool,
     ) {
+        self.sync_active_with_filter_state(
+            filter,
+            !filter.trim().is_empty(),
+            None,
+            sort_spec,
+            tree_view,
+            details_visible,
+        );
+    }
+
+    /// Records the live dashboard view state, including whether any filter
+    /// field is active and which preset drives it.
+    pub fn sync_active_with_filter_state(
+        &mut self,
+        filter: &str,
+        filter_active: bool,
+        active_preset: Option<FilterPresetId>,
+        sort_spec: SortSpec,
+        tree_view: bool,
+        details_visible: bool,
+    ) {
         if let Some(tab) = self.tabs.get_mut(self.active_index) {
             tab.filter.clear();
             tab.filter.push_str(filter);
+            tab.filter_active = filter_active;
+            tab.active_preset = active_preset;
             tab.sort_spec = sort_spec;
             tab.tree_view = tree_view;
             tab.details_visible = details_visible;
@@ -201,6 +234,8 @@ impl TabBarState {
             id,
             title,
             filter: source.filter,
+            filter_active: source.filter_active,
+            active_preset: source.active_preset,
             sort_spec: source.sort_spec,
             tree_view: source.tree_view,
             details_visible: source.details_visible,
@@ -337,6 +372,8 @@ mod tests {
         let dup1 = bar.duplicate(0).expect("first duplicate should succeed");
         assert_eq!(dup1.title, "すべて (2)");
         assert_eq!(dup1.filter, "firefox");
+        assert!(dup1.filter_active);
+        assert_eq!(dup1.active_preset, None);
         assert!(dup1.tree_view);
         assert!(!dup1.details_visible);
         assert_eq!(bar.active_index(), 1);
@@ -345,6 +382,28 @@ mod tests {
         assert_eq!(dup2.title, "すべて (3)");
         assert_eq!(bar.active_index(), 2);
         assert_eq!(bar.len(), 3);
+    }
+
+    #[test]
+    fn preset_filter_state_survives_tab_switches_and_duplication() {
+        let mut bar = TabBarState::default();
+        bar.sync_active_with_filter_state(
+            "",
+            true,
+            Some(FilterPresetId::HighCpu),
+            SortSpec::default(),
+            false,
+            true,
+        );
+        let duplicate = bar.duplicate(0).expect("duplicate");
+        assert!(duplicate.filter_active);
+        assert_eq!(duplicate.active_preset, Some(FilterPresetId::HighCpu));
+
+        // Whitespace-only free text is not an active filter, matching
+        // `Filter::is_active()` on the dashboard.
+        bar.sync_active("   ", SortSpec::default(), false, true);
+        assert!(!bar.active_tab().filter_active);
+        assert_eq!(bar.active_tab().active_preset, None);
     }
 
     #[test]
