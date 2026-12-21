@@ -933,6 +933,10 @@ criteria = "baseline-unreviewed"
 version = "0.2.191"
 criteria = "baseline-unreviewed"
 
+[[exemptions.libc]]
+version = "0.2.192"
+criteria = "baseline-unreviewed"
+
 [[exemptions.libfuzzer-sys]]
 version = "0.4.13"
 criteria = "baseline-unreviewed"
@@ -1247,6 +1251,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.ordered-stream]]
 version = "0.2.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.ordered-stream]]
+version = "0.2.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.parking]]
@@ -1805,6 +1813,10 @@ criteria = "baseline-unreviewed"
 version = "1.54.2"
 criteria = "baseline-unreviewed"
 
+[[exemptions.tokio]]
+version = "1.55.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.toml]]
 version = "0.8.23"
 criteria = "baseline-unreviewed"
@@ -2274,12 +2286,20 @@ criteria = "baseline-unreviewed"
 version = "6.7.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zbus]]
+version = "6.8.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zbus_macros]]
 version = "6.6.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zbus_macros]]
 version = "6.7.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zbus_macros]]
+version = "6.8.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zbus_utils]]
@@ -2356,6 +2376,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.zocket]]
 version = "0.2.1"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zoter]]
+version = "0.3.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zruntime]]
