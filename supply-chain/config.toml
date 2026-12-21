@@ -14,6 +14,11 @@ criteria = "baseline-unreviewed"
 dev-criteria = "baseline-unreviewed"
 notes = "Unreviewed baseline; drift detection only, not an audit approval."
 
+[policy.tm-cdp-verify]
+criteria = "baseline-unreviewed"
+dev-criteria = "baseline-unreviewed"
+notes = "Unreviewed baseline; drift detection only, not an audit approval."
+
 [policy.tm-core]
 criteria = "baseline-unreviewed"
 dev-criteria = "baseline-unreviewed"

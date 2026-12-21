@@ -23,6 +23,7 @@ gpui 0.3.0 の Web バックエンド（`wasm32-unknown-unknown`）で動く、
 | `Trunk.toml` | trunk 設定（serve ポート 8091） |
 | `assets/fonts/` | IBM Plex Sans / Mono（SIL OFL 1.1、ライセンス同梱） |
 | `scripts/cdp_verify_web.py` | ヘッドレス Chrome を CDP 操作して Runtime Proof を取るスクリプト |
+| `../tools/cdp-verify/` | CDP 検証スクリプトの Rust 移植版（共通基盤 + 4 バイナリ） |
 | `verification/` | CDP 検証の証拠 JSON（デモ / ライブ / エラー時） |
 | `dist/` | `trunk build` の生成物（git 管理外） |
 
@@ -35,6 +36,8 @@ gpui 0.3.0 の Web バックエンド（`wasm32-unknown-unknown`）で動く、
 - Rust stable（検証: rustc 1.99.1）+ `rustup target add wasm32-unknown-unknown`
 - [trunk](https://trunkrs.dev/) 0.22.1（wasm-bindgen CLI は trunk が自動取得）
 - 検証用: Google Chrome 157（headless）+ Python 3 + `websockets`
+  （Rust 版バイナリの `--self-check` / 実機実行だけなら Python は不要。
+  既存 `.py` は互換性確認のため残している）
 
 ## ビルド
 
@@ -167,7 +170,28 @@ python3 cdp_verify_web.py \
   CDP から観測できるのはこのフックだけです。
 - クリック座標は `src/shell.rs` のレイアウト定数（ヘッダー 52px、概要 260px、
   ツールバー 36px、行 30px など）から計算しています。レイアウトを変えたら
-  `scripts/cdp_verify_web.py` の定数も更新してください。
+  `scripts/cdp_verify_web.py` と `../tools/cdp-verify/src/layout.rs` の定数も
+  更新してください。
+
+### Rust 版（`tools/cdp-verify`）
+
+```bash
+# オフライン自己検証（CI と同じゲート）
+cargo run -p tm-cdp-verify --bin cdp_verify_web -- --self-check
+cargo run -p tm-cdp-verify --bin cdp_verify_settings -- --self-check
+cargo run -p tm-cdp-verify --bin cdp_verify_ime -- --self-check
+
+# 実機 CDP 検証は Python 版と同じ引数で実行できる
+cargo run -p tm-cdp-verify --bin cdp_verify_web -- \
+  --url http://127.0.0.1:8091/ --out notes/assets \
+  --evidence-out web/verification --prefix web-shell --label demo
+cargo run -p tm-cdp-verify --bin cdp_verify_settings -- \
+  --url http://127.0.0.1:8091/ --evidence /tmp/settings-evidence.json
+cargo run -p tm-cdp-verify --bin cdp_verify_ime -- \
+  --dist web/dist --out notes/assets --evidence /tmp/ime-evidence.json
+```
+
+設計と検証の詳細は `../notes/step5-cdp-rust-port.md` を参照してください。
 
 ## 既知の制約
 

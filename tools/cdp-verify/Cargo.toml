@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "tm-cdp-verify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Rust ports of the CDP Runtime Proof verification scripts"
+
+[lib]
+name = "tm_cdp_verify"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cdp_verify"
+path = "src/bin/cdp_verify.rs"
+
+[[bin]]
+name = "cdp_verify_web"
+path = "src/bin/cdp_verify_web.rs"
+
+[[bin]]
+name = "cdp_verify_settings"
+path = "src/bin/cdp_verify_settings.rs"
+
+[[bin]]
+name = "cdp_verify_ime"
+path = "src/bin/cdp_verify_ime.rs"
+
+[dependencies]
+serde_json.workspace = true
