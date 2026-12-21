@@ -17,6 +17,8 @@ mod render;
 mod runtime;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_icons;
 mod views;
 
 use std::collections::VecDeque;
