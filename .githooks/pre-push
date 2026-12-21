@@ -7,7 +7,10 @@
 #   ln -sf ../../.githooks/pre-push .git/hooks/pre-push
 set -u -o pipefail
 
-repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  printf 'pre-push lint: WARN: not inside a git work tree; skipping\n' >&2
+  exit 0
+}
 cd "${repo_root}" || exit 1
 
 status=0
