@@ -169,8 +169,10 @@ impl TaskManagerApp {
     }
 
     pub(super) fn sync_active_tab(&mut self) {
-        self.tabs.sync_active(
+        self.tabs.sync_active_with_filter_state(
             self.dashboard.filter_text(),
+            self.dashboard.filter().is_active(),
+            self.dashboard.active_filter_preset(),
             self.dashboard.sort_spec(),
             self.dashboard.tree_view(),
             self.dashboard.details_visible(),
@@ -188,7 +190,11 @@ impl TaskManagerApp {
             self.filter_input.replace_text(None, &tab.filter);
         }
         let commands = [
-            Command::SetFilterText(tab.filter.clone()),
+            if let Some(preset) = tab.active_preset {
+                Command::ApplyFilterPreset(preset)
+            } else {
+                Command::SetFilterText(tab.filter.clone())
+            },
             Command::SetSortSpec(tab.sort_spec),
             Command::SetTreeView(tab.tree_view),
             Command::SetDetailsVisible(tab.details_visible),

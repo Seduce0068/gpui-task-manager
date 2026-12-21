@@ -208,17 +208,22 @@ impl TaskManagerApp {
                     this.sampling_in_flight = false;
                     match result {
                         Ok(snapshot) => {
-                            let (read_rate, write_rate) = total_disk_io_rates(&snapshot.disks);
-                            push_bounded(
-                                &mut this.disk_read_history,
-                                read_rate as f32,
-                                DISK_IO_HISTORY_CAP,
-                            );
-                            push_bounded(
-                                &mut this.disk_write_history,
-                                write_rate as f32,
-                                DISK_IO_HISTORY_CAP,
-                            );
+                            // An in-flight sample can resolve after the user
+                            // paused: keep the disk I/O history frozen just
+                            // like the dashboard history and rates.
+                            if !this.dashboard.paused() {
+                                let (read_rate, write_rate) = total_disk_io_rates(&snapshot.disks);
+                                push_bounded(
+                                    &mut this.disk_read_history,
+                                    read_rate as f32,
+                                    DISK_IO_HISTORY_CAP,
+                                );
+                                push_bounded(
+                                    &mut this.disk_write_history,
+                                    write_rate as f32,
+                                    DISK_IO_HISTORY_CAP,
+                                );
+                            }
                             let before = this.dashboard.selected_key();
                             this.dashboard.ingest(snapshot);
                             // If ingest had to move the selection (e.g. the
@@ -386,7 +391,8 @@ pub(super) fn build_summary(dashboard: &Dashboard, redact: bool) -> Summary {
             .map(|host| display_for_dashboard(dashboard, redact, host))
             .unwrap_or_else(|| "—".to_string()),
         kernel: snapshot
-            .and_then(|s| s.kernel_version.clone())
+            .and_then(|s| s.kernel_version.as_deref())
+            .map(|kernel| display_for_dashboard(dashboard, redact, kernel))
             .unwrap_or_else(|| "—".to_string()),
         sampled_at: snapshot.map(|s| s.sampled_at),
         paused: dashboard.paused(),

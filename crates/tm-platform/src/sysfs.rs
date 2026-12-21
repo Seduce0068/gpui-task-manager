@@ -156,14 +156,17 @@ pub(crate) fn platform_cgroup_memberships(_system: &System) -> Vec<ProcessCgroup
 fn proc_cgroup_path(raw: &str) -> &str {
     let mut fallback = "";
     for line in raw.lines() {
-        let Some((prefix, path)) = line.rsplit_once(':') else {
+        let Some((hierarchy, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some((controllers, path)) = rest.split_once(':') else {
             continue;
         };
         let path = path.trim();
         if path.is_empty() {
             continue;
         }
-        if prefix == "0:" {
+        if hierarchy == "0" && controllers.is_empty() {
             return path;
         }
         if fallback.is_empty() {
@@ -218,6 +221,20 @@ mod tests {
         assert_eq!(proc_cgroup_path(legacy), "/system.slice/ssh.service");
         assert_eq!(proc_cgroup_path("1:name=systemd:/a\n0::/\n"), "/");
         assert_eq!(proc_cgroup_path("garbage\n0::\n"), "");
+        // cgroup v2 paths may legitimately contain ':' characters; only the
+        // first two field separators delimit hierarchy and controllers.
+        assert_eq!(
+            proc_cgroup_path("0::/user.slice/foo:bar.scope\n"),
+            "/user.slice/foo:bar.scope"
+        );
+        assert_eq!(
+            proc_cgroup_path("1:name=systemd:/system.slice/a:b.service\n"),
+            "/system.slice/a:b.service"
+        );
+        assert_eq!(
+            proc_cgroup_path("2:memory:/legacy:path\n0::/v2:with:colon\n"),
+            "/v2:with:colon"
+        );
     }
 
     #[test]

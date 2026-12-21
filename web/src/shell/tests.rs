@@ -569,7 +569,11 @@ fn row_menu_status_is_redaction_and_dom_safe() {
         assert!(!status.contains('/'));
         assert!(!status.contains("token"));
     }
-    assert!(row_menu_pid_status(4242, true).contains("コピーしました"));
+    // The async clipboard Promise outcome is not observable synchronously, so
+    // the dispatched-write branch must stay neutral instead of claiming success.
+    let dispatched = row_menu_pid_status(4242, true);
+    assert!(dispatched.contains("コピーを要求しました"), "{dispatched}");
+    assert!(!dispatched.contains("コピーしました"), "{dispatched}");
     assert!(row_menu_pid_status(4242, false).contains("コピーできませんでした"));
 }
 

@@ -1,13 +1,29 @@
+use std::path::Path;
+
 const MAX_TOKEN_FILE_BYTES: u64 = 64 * 1024;
 
-/// Reads a bearer token from a file, trimming the trailing newline.
-///
-/// Preferred over `--token`: file contents are not exposed through
-/// `/proc/<pid>/cmdline`. Empty files, symlinks, non-regular files (such as
-/// FIFOs), and files larger than 64 KiB are rejected.
-pub(crate) fn read_token_file(path: &std::path::Path) -> Result<String, String> {
-    use std::io::Read;
+#[cfg(unix)]
+fn open_token_file(path: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
 
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|err| {
+            if err.raw_os_error() == Some(libc::ELOOP) {
+                format!(
+                    "トークンファイルは通常のファイルにしてください ({})",
+                    path.display()
+                )
+            } else {
+                format!("トークンファイルを読めません ({}): {err}", path.display())
+            }
+        })
+}
+
+#[cfg(not(unix))]
+fn open_token_file(path: &Path) -> Result<std::fs::File, String> {
     let sym_meta = std::fs::symlink_metadata(path)
         .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
     if !sym_meta.file_type().is_file() {
@@ -16,8 +32,23 @@ pub(crate) fn read_token_file(path: &std::path::Path) -> Result<String, String> 
             path.display()
         ));
     }
-    let file = std::fs::File::open(path)
-        .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))?;
+    std::fs::File::open(path)
+        .map_err(|err| format!("トークンファイルを読めません ({}): {err}", path.display()))
+}
+
+/// Reads a bearer token from a file, trimming the trailing newline.
+///
+/// Preferred over `--token`: file contents are not exposed through
+/// `/proc/<pid>/cmdline`. Empty files, symlinks, non-regular files (such as
+/// FIFOs), and files larger than 64 KiB are rejected.
+pub(crate) fn read_token_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+
+    // On Unix the file is opened with O_NOFOLLOW | O_NONBLOCK first and its
+    // metadata comes from the opened descriptor, so a symlink swapped in after
+    // a pre-check cannot redirect the read and a FIFO cannot block. The fd
+    // checks below reject anything that is not a regular file.
+    let file = open_token_file(path)?;
     let meta = file.metadata().map_err(|err| {
         format!(
             "トークンファイルの属性を読めません ({}): {err}",
@@ -78,6 +109,23 @@ mod tests {
         std::fs::write(&path, "   \n").expect("write empty token file");
         assert!(read_token_file(&path).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_open_uses_nofollow_and_nonblock_before_validating_the_fd() {
+        let production = include_str!("token_file.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section");
+        assert!(
+            production.contains("custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)"),
+            "token files must be opened with O_NOFOLLOW | O_NONBLOCK"
+        );
+        assert!(
+            production.contains("file.metadata()"),
+            "regular-file validation must use the opened descriptor"
+        );
     }
 
     #[test]

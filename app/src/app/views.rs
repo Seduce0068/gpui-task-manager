@@ -716,7 +716,8 @@ impl TaskManagerApp {
                     .gap_1()
                     .child(kv("累積受信", format::format_bytes(rx_total)))
                     .child(kv("累積送信", format::format_bytes(tx_total)));
-                container = container.child(card(&name, palette().teal, body));
+                let label = self.display(&name);
+                container = container.child(card(&label, palette().teal, body));
             }
         }
         container

@@ -494,6 +494,9 @@ pub(super) fn clamp_row_menu_position(
 
 #[cfg(target_family = "wasm")]
 #[wasm_bindgen(inline_js = r#"
+// Starts an async clipboard write when the API is available. The Promise
+// outcome cannot be observed synchronously from Rust, so callers must use
+// neutral status wording instead of claiming that the copy succeeded.
 export function tmCopyToClipboard(text) {
   try {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
@@ -526,7 +529,7 @@ pub(super) fn copy_to_clipboard(_text: &str) -> bool {
 /// separators or control characters.
 pub(super) fn row_menu_pid_status(pid: u32, copied: bool) -> String {
     if copied {
-        format!("PID {pid} をクリップボードへコピーしました")
+        format!("PID {pid} を選択しました（クリップボードへのコピーを要求しました）")
     } else {
         format!("PID {pid} を選択しました（クリップボードへコピーできませんでした）")
     }

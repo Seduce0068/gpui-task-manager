@@ -640,7 +640,7 @@ impl TaskManagerApp {
             let process = snapshot.processes.get(row_index)?;
             (
                 process.key,
-                self.display(&process.name),
+                process.name.clone(),
                 process.command.clone(),
                 process.cpu_percent,
                 process.memory_bytes,
@@ -661,6 +661,7 @@ impl TaskManagerApp {
             .then(|| self.app_icon_cache.lookup(&name, &command));
         let user = self.display(&user);
         let command = self.display(&command);
+        let name = self.display(&name);
         let indent_px = if tree_view {
             (depth as f32) * 14.0
         } else {
@@ -796,6 +797,13 @@ impl TaskManagerApp {
                             this.child(
                                 div()
                                     .id(("tree-toggle", index))
+                                    .role(Role::Button)
+                                    .aria_label(if collapsed {
+                                        "子プロセスを展開"
+                                    } else {
+                                        "子プロセスを折りたたむ"
+                                    })
+                                    .aria_expanded(!collapsed)
                                     .w(px(18.0))
                                     .h(px(18.0))
                                     .flex_shrink_0()

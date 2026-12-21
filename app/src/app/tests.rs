@@ -6,7 +6,7 @@ use super::input::{
     key_action, resolve_active_modal, settings_modal_action, ActiveModal, FocusRegion, KeyAction,
     SettingsModalAction,
 };
-use super::runtime::{cached_summary, redact_text};
+use super::runtime::{build_summary, cached_summary, redact_text};
 use super::{
     cached_redaction_env, cgroup_group_text, init_native_visibility, power_summary_text,
     resolve_redaction_env, responsive_layout, signal_enabled, startup_window_visibility,
@@ -616,6 +616,21 @@ fn summary_cache_invalidates_when_redact_flips() {
 }
 
 #[test]
+fn redacted_summary_masks_kernel_identifier() {
+    let mut dashboard = Dashboard::new(PlatformInfo::demo(), DEFAULT_REFRESH_INTERVAL);
+    let mut snapshot = DemoProbe::new().sample().expect("demo snapshot");
+    snapshot.hostname = Some("workstation-01".to_string());
+    snapshot.kernel_version = Some("6.11.0-workstation-01".to_string());
+    dashboard.ingest(snapshot);
+
+    let unredacted = build_summary(&dashboard, false);
+    assert_eq!(unredacted.kernel, "6.11.0-workstation-01");
+    let redacted = build_summary(&dashboard, true);
+    assert_eq!(redacted.hostname, "host");
+    assert_eq!(redacted.kernel, "6.11.0-host");
+}
+
+#[test]
 fn redaction_env_falls_back_from_user_to_logname_and_empty() {
     let primary = resolve_redaction_env(|key| match key {
         "HOME" => Some("/home/alice".to_string()),
@@ -1002,6 +1017,77 @@ fn accesskit_roles_and_ime_modal_guard_are_wired() {
             .count()
             >= 3,
         "EntityInputHandler must guard accepts_text_input, replace_text_in_range, and replace_and_mark_text_in_range"
+    );
+}
+
+#[test]
+fn review_hardening_wiring_covers_redaction_pause_and_a11y_paths() {
+    let runtime = include_str!("runtime.rs");
+    let sampled = runtime
+        .split("this.sampling_in_flight = false;")
+        .nth(1)
+        .expect("sample completion callback")
+        .split("let before = this.dashboard.selected_key();")
+        .next()
+        .expect("disk history block");
+    let guard = sampled
+        .find("if !this.dashboard.paused()")
+        .expect("disk history pause guard");
+    let read = sampled.find("disk_read_history").expect("read history");
+    let write = sampled.find("disk_write_history").expect("write history");
+    assert!(
+        guard < read && guard < write,
+        "disk I/O history must be guarded by !paused: {sampled}"
+    );
+    assert!(runtime.contains(".and_then(|s| s.kernel_version.as_deref())"));
+
+    let details = include_str!("details.rs");
+    assert!(details.contains("self.display(&group.label)"));
+    assert!(details.contains("self.display(&component.label)"));
+    assert!(details.contains("PID 0・PID 1 と自分自身は保護されています"));
+
+    assert!(include_str!("overview.rs").contains("self.display(&component.label)"));
+    assert!(include_str!("views.rs").contains("self.display(&name)"));
+
+    let overlays = include_str!("overlays.rs");
+    assert!(overlays.contains("self.display(&format!(\"エラー: {err}\"))"));
+    assert!(overlays.contains("Ctrl+T / Cmd+T"));
+    assert!(overlays.contains("Ctrl+W / Cmd+W"));
+
+    let processes = include_str!("processes.rs");
+    assert!(processes.contains("self.app_icon_cache.lookup(&name, &command)"));
+    let tree_toggle = processes
+        .split(".id((\"tree-toggle\", index))")
+        .nth(1)
+        .expect("tree toggle")
+        .split(".child(if collapsed")
+        .next()
+        .expect("tree toggle block");
+    for attribute in [
+        ".role(Role::Button)",
+        ".aria_label(",
+        ".aria_expanded(!collapsed)",
+    ] {
+        assert!(
+            tree_toggle.contains(attribute),
+            "tree-toggle must carry {attribute}: {tree_toggle}"
+        );
+    }
+
+    let render = include_str!("render.rs");
+    assert!(render.contains("tab.filter_active"));
+    assert!(!render.contains("!tab.filter.is_empty()"));
+
+    let input = include_str!("input.rs");
+    let doc = input
+        .find("Maps a key press while the confirmation dialog is open")
+        .expect("dialog doc comment");
+    let dialog_fn = input
+        .find("pub(super) fn dialog_command")
+        .expect("dialog_command");
+    assert!(
+        doc < dialog_fn && !input[doc..dialog_fn].contains("enum SettingsModalAction"),
+        "the dialog doc comment must sit directly above dialog_command"
     );
 }
 

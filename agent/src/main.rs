@@ -26,8 +26,6 @@ mod args;
 mod auth;
 mod http;
 mod logging;
-#[allow(dead_code)]
-mod private_dir;
 mod server;
 mod snapshot;
 mod stream;
@@ -90,6 +88,16 @@ fn run() -> Result<(), AgentError> {
     if config.help {
         print!("{}", args::USAGE);
         return Ok(());
+    }
+
+    // Validate mutually exclusive token sources before any mode-specific early
+    // return (`--once`) or backend work, so the usage contract is identical for
+    // serving and one-shot invocations.
+    if config.token.is_some() && config.token_file.is_some() {
+        return Err(AgentError::new(
+            ExitCategory::Usage,
+            "--token と --token-file は同時に指定できません",
+        ));
     }
 
     let mut probe =
@@ -228,5 +236,21 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_slice(&json).expect("parse");
         assert_eq!(parsed["schema_version"], 1);
         assert!(parsed["snapshot"]["processes"].is_array());
+    }
+
+    #[test]
+    fn exclusive_token_sources_are_validated_before_once_early_return() {
+        let production = include_str!("main.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production section");
+        let validation = production
+            .find("config.token.is_some() && config.token_file.is_some()")
+            .expect("token source validation");
+        let once = production.find("if config.once").expect("once branch");
+        assert!(
+            validation < once,
+            "--token/--token-file exclusivity must be checked before --once"
+        );
     }
 }

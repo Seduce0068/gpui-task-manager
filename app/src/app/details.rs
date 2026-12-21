@@ -199,7 +199,7 @@ impl TaskManagerApp {
                                     palette().yellow,
                                     palette().mantle,
                                 )))
-                                .child("PID 1 と自分自身は保護されています"),
+                                .child("PID 0・PID 1 と自分自身は保護されています"),
                         )
                     });
             }
@@ -225,11 +225,12 @@ impl TaskManagerApp {
             );
         } else {
             for group in groups {
+                let label = self.display(&group.label);
                 content = content.child(
                     div()
                         .text_xs()
                         .text_color(rgb(palette().text))
-                        .child(cgroup_group_text(&group.label, group.members.len())),
+                        .child(cgroup_group_text(&label, group.members.len())),
                 );
             }
         }
@@ -261,7 +262,7 @@ impl TaskManagerApp {
                 let label = if component.label.is_empty() {
                     "センサー".to_string()
                 } else {
-                    component.label.clone()
+                    self.display(&component.label)
                 };
                 content = content.child(kv(label, value));
             }
