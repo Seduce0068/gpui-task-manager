@@ -126,7 +126,7 @@ status: current
 
 ## メモ
 
-- グローバルTODO: `~/.config/opencode/todo.md`（複数プロジェクト横断のタスク用）。
+- グローバルTODO: 複数プロジェクト横断のタスクは各環境の管理場所（または別リポジトリのトラッカー）で管理する。
 - 全所見の根拠・Runtime Proof・重複統合・却下理由は
   `notes/residual-tasks-research.md` を参照。
 - `notes/current-state.md`「未解決・今後の候補」に既出の 8 項目
