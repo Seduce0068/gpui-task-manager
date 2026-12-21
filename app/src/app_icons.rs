@@ -602,6 +602,9 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
     if name_full.contains("crashpad") || exec_l.contains("crashpad") {
         return true;
     }
+    if name_full == "mainthread" && cmd_l.contains("/node/") {
+        return true;
+    }
 
     // Known browser / Electron / runtime helper & child process names
     // (including 15-byte Linux /proc/<pid>/comm truncations such as
@@ -629,6 +632,32 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
         "xdg-desktop-portal",
         "xdg-document-portal",
         "xdg-permission-store",
+        "xdg-desktop-por",
+        "xdg-document-po",
+        "xdg-permission-",
+        "xdg-dbus-proxy",
+        "at-spi-bus-laun",
+        "at-spi2-registr",
+        "kwin_wayland_wr",
+        "kactivitymanage",
+        "org_kde_powerde",
+        "gmenudbusmenupr",
+        "kunifiedpush-di",
+        "discovernotifie",
+        "flatpak-session",
+        "flatpak-portal",
+        "nvidia-persiste",
+        "switcheroo-cont",
+        "networkd-dispat",
+        "unattended-upgr",
+        "systemd-journal",
+        "systemd-resolve",
+        "systemd-udevd",
+        "systemd-oomd",
+        "systemd-logind",
+        "systemd-machine",
+        "node-mainthread",
+        "node_repl",
         "kworker/",
         "ksoftirqd/",
         "migration/",
@@ -775,6 +804,37 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
         "rsyslogd",
         "journald",
         "udevd",
+        "bwrap",
+        "bws",
+        "p11-kit-server",
+        "p11-kit-remote",
+        "mpris-proxy",
+        "ydotoold",
+        "fcitx5-plasma-theme-generator",
+        "fusermount3",
+        "cat",
+        "ksmserver",
+        "kaccess",
+        "xembedsniproxy",
+        "xsettingsd",
+        "obexd",
+        "knighttimed",
+        "geoclue",
+        "qdrant",
+        "ollama",
+        "postgres",
+        "smartd",
+        "snapd",
+        "libvirtd",
+        "virtlockd",
+        "virtlogd",
+        "lxcfs",
+        "lxc-monitord",
+        "dnsmasq",
+        "charon-systemd",
+        "modemmanager",
+        "chronyd",
+        "sddm",
     ];
     BACKGROUND_BINARIES
         .iter()
@@ -1161,6 +1221,33 @@ Categories=Network;WebBrowser;
         assert!(msedge.is_app);
         let chrome = index.resolve("chrome", "/opt/google/chrome/chrome");
         assert!(chrome.is_app);
+    }
+
+    #[test]
+    fn truncated_comm_and_wrapper_processes_stay_background() {
+        let index = DesktopIconIndex::default();
+        for (name, command) in [
+            ("npm", "npm exec @mozilla/firefox-mcp@latest --headless"),
+            (
+                "npm",
+                "npm exec @playwright/mcp@latest --browser chromium --headless",
+            ),
+            ("xdg-desktop-por", "/usr/libexec/xdg-desktop-portal"),
+            ("xdg-document-po", "/usr/libexec/xdg-document-portal"),
+            ("xdg-permission-", "/usr/libexec/xdg-permission-store"),
+            ("at-spi-bus-laun", "/usr/libexec/at-spi-bus-launcher"),
+            ("MainThread", "/usr/lib/code-server/out/node/entry"),
+        ] {
+            assert!(
+                is_background_child_or_daemon(name, command),
+                "{name} / {command} must be classified as background"
+            );
+            let resolved = index.resolve(name, command);
+            assert!(
+                !resolved.is_app,
+                "{name} / {command} must not be classified as an app"
+            );
+        }
     }
 
     #[test]
