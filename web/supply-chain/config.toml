@@ -276,6 +276,10 @@ criteria = "baseline-unreviewed"
 version = "0.5.2"
 criteria = "baseline-unreviewed"
 
+[[exemptions.cipher]]
+version = "0.5.3"
+criteria = "baseline-unreviewed"
+
 [[exemptions.cmov]]
 version = "0.5.4"
 criteria = "baseline-unreviewed"
@@ -1087,6 +1091,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.notify-rust]]
 version = "4.19.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.notify-rust]]
+version = "4.19.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.ntapi]]
