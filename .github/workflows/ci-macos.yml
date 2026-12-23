@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# macOS arm64 ランナー逼迫による PR/push の 15 分待ち CANCELLED を避けるため、
+# native-macos は手動実行（workflow_dispatch）・週次スケジュール・リリース時のみに分離する。
+name: CI (macOS)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 19 * * 0"
+  release:
+    types:
+      - published
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  native-macos:
+    name: native check (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Check workspace
+        run: cargo check --workspace
+      - name: Test portable and platform crates
+        run: cargo test -p tm-core -p tm-viewmodel -p tm-platform
