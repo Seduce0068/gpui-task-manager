@@ -225,6 +225,7 @@ fn sample_sse_frame(state: &SharedState) -> String {
                 // either (same contract as the HTTP/--once paths).
                 tm_core::redact::scrub_token_from_snapshot(&mut snapshot, &state.token);
             }
+            tm_core::redact::scrub_token_flags_from_snapshot(&mut snapshot);
             let total = apply_process_limit(&mut snapshot, DEFAULT_PROCESS_LIMIT);
             let envelope = SnapshotEnvelope {
                 schema_version: tm_core::WIRE_SCHEMA_VERSION,

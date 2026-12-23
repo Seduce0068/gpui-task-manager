@@ -679,6 +679,38 @@ mod tests {
     }
 
     #[test]
+    fn scrub_token_flags_masks_a_token_cut_by_display_truncation() {
+        // The probe truncates `process.command` to MAX_COMMAND_CHARS before
+        // the agent sees it, so a long `--token` value can survive as a prefix
+        // that an exact-value scrub no longer matches.
+        let token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let raw = format!(
+            "tm-agent --config {} --token {token} --once",
+            "a".repeat(180)
+        );
+        let truncated = crate::sanitize::sanitize_display(&raw, crate::sanitize::MAX_COMMAND_CHARS);
+        assert!(truncated.chars().count() > crate::sanitize::MAX_COMMAND_CHARS);
+        assert!(truncated.contains(&token[..8]), "setup must cut the token");
+        assert!(!truncated.contains(token));
+
+        let mut snapshot = SystemSnapshot {
+            processes: vec![crate::model::ProcessSnapshot {
+                name: "tm-agent".into(),
+                command: truncated,
+                ..crate::model::ProcessSnapshot::default()
+            }],
+            ..SystemSnapshot::default()
+        };
+        scrub_token_flags_from_snapshot(&mut snapshot);
+
+        let command = &snapshot.processes[0].command;
+        assert!(
+            !command.contains(&token[..8]),
+            "leaked token prefix: {command}"
+        );
+    }
+
+    #[test]
     fn redact_snapshot_masks_disk_device_name() {
         let ids = RedactionIdentifiers {
             home: "/home/alice",
