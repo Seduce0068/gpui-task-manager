@@ -176,6 +176,7 @@ pub(crate) fn snapshot_response(
                 // must not carry our own `--token` command line either.
                 tm_core::redact::scrub_token_from_snapshot(&mut snapshot, token);
             }
+            tm_core::redact::scrub_token_flags_from_snapshot(&mut snapshot);
             let total = apply_process_limit(&mut snapshot, limit);
             let envelope = SnapshotEnvelope {
                 schema_version: tm_core::WIRE_SCHEMA_VERSION,
