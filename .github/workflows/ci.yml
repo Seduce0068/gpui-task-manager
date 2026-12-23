@@ -88,11 +88,12 @@ jobs:
           cargo check --target wasm32-unknown-unknown -p tm-core -p tm-viewmodel
           cargo check --target wasm32-unknown-unknown --manifest-path web/Cargo.toml
 
-  # CDP 実動検証スクリプトの CI ゲート（R1-V01）。
+  # CDP 実動検証スクリプトの CI ゲート（R1-V01 / Step 5）。
   # GitHub Actions の Linux runner では静的サーバ/ヘッドレス Chrome の起動と
   # GPUI の canvas 描画が不安定なため、実機 CDP 検証は開発ホストの手動手順とし、
-  # CI では各スクリプトの --self-check（CDP 不要のオフライン検証）と
-  # py_compile（構文チェック）をゲートにする。どちらかが失敗するとジョブが落ちる。
+  # CI では Python 互換スクリプトと Rust 移植版（tm-cdp-verify）の
+  # --self-check（CDP 不要のオフライン検証）、py_compile、両者の出力一致を
+  # ゲートにする。既存の .py は互換性確認のため残している。
   #
   # 実機 CDP の手動手順（開発ホスト / Kubuntu、README と同じ並び）:
   #   cd web && trunk build --release && cd ..
@@ -117,15 +118,53 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Build Rust CDP verifiers
+        run: cargo build --locked -p tm-cdp-verify
       - name: Syntax check (py_compile)
-        run: python3 -m py_compile web/scripts/cdp_verify_*.py
-      - name: Offline self-check
+        run: python3 -m py_compile web/scripts/cdp_verify_*.py poc-wasm/scripts/cdp_verify.py
+      - name: Offline self-check (Python compatibility)
         run: |
           set -euo pipefail
-          for script in web/scripts/cdp_verify_*.py; do
+          for script in web/scripts/cdp_verify_*.py poc-wasm/scripts/cdp_verify.py; do
             echo "==> python3 ${script} --self-check"
             python3 "${script}" --self-check
           done
+      - name: Offline self-check parity (Rust vs Python)
+        shell: bash
+        run: |
+          set -euo pipefail
+          py_out="$(mktemp)"
+          rs_out="$(mktemp)"
+          trap 'rm -f "${py_out}" "${rs_out}"' EXIT
+          check_pair() {
+            local script="$1"
+            local binary="$2"
+            echo "==> parity: ${script} <-> target/debug/${binary}"
+            python3 "${script}" --self-check >"${py_out}"
+            "./target/debug/${binary}" --self-check >"${rs_out}"
+            python3 - "${py_out}" "${rs_out}" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              py_result = json.load(handle)
+          with open(sys.argv[2], encoding="utf-8") as handle:
+              rs_result = json.load(handle)
+          if py_result != rs_result:
+              raise SystemExit(f"self-check mismatch: python={py_result!r} rust={rs_result!r}")
+          if (
+              py_result.get("mode") != "self-check"
+              or py_result.get("passed") is not True
+              or py_result.get("failures") != []
+          ):
+              raise SystemExit(f"self-check failed: {py_result!r}")
+          PY
+          }
+          check_pair web/scripts/cdp_verify_web.py cdp_verify_web
+          check_pair web/scripts/cdp_verify_settings.py cdp_verify_settings
+          check_pair web/scripts/cdp_verify_ime.py cdp_verify_ime
+          check_pair poc-wasm/scripts/cdp_verify.py cdp_verify
 
   # Windows / macOS は開発ホスト（Linux）に実機が無いため、GitHub Actions の
   # windows-latest / macos-latest を「実機相当の検証」として位置づける。

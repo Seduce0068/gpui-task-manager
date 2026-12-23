@@ -24,6 +24,7 @@ wasm32-unknown-unknown にビルドし、ブラウザ上でシステムモニタ
 | `public/stats.json` | fetch 検証用のダミー API |
 | `assets/fonts/` | IBM Plex Sans / Mono（SIL OFL 1.1、`LICENSE-IBM-Plex.txt` 同梱） |
 | `scripts/cdp_verify.py` | ヘッドレス Chrome を CDP 操作して Runtime Proof を取るスクリプト |
+| `../tools/cdp-verify/` | CDP 検証スクリプトの Rust 移植版（`cdp_verify` バイナリ） |
 
 ## ビルド
 
@@ -64,6 +65,15 @@ python3 cdp_verify.py --url http://127.0.0.1:8090/ --out ../../notes/assets \
 
 スクリーンショットと `*-evidence-*.json`（コンソールログ、DOM、状態フック）は
 `work/gpui-task-manager/notes/assets/` に保存される。
+
+Rust 版はリポジトリルートから次で実行できる（既存 `.py` は互換性確認のため残している）。
+
+```bash
+cargo run -p tm-cdp-verify --bin cdp_verify -- --self-check
+cargo run -p tm-cdp-verify --bin cdp_verify -- \
+  --url http://127.0.0.1:8090/ --out notes/assets \
+  --prefix wasm-spike --label headless-default-release
+```
 
 ## 検証用フック
 

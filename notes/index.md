@@ -28,6 +28,8 @@ GPUI Task Manager の調査・検証資料です。設計判断の根拠は本�
 - [dependency-audit.md](dependency-audit.md) — 重複バージョン・feature 差分の監査手順（cargo deny / tree / metadata、既存ゲート非破壊）
 - [verification.md](verification.md) — ビルド・テスト・clippy・ネイティブ起動・
   エージェント・wasm の Runtime Proof と既知の制限
+- [step5-cdp-rust-port.md](step5-cdp-rust-port.md) — CDP 検証スクリプト 4 本の Rust 移植
+  （共通基盤、`--self-check` パリティ、`std` 実装方針）
 - [web-shell.md](web-shell.md) — ブラウザ版シェル（`web/`）の実装と検証
 - [review-2026-11-14.md](review-2026-11-14.md) — 独立レビュー（セキュリティ・アーキテクチャ・運用）
 
