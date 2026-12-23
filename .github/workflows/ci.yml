@@ -127,8 +127,8 @@ jobs:
             python3 "${script}" --self-check
           done
 
-  # Windows / macOS は開発ホスト（Linux）に実機が無いため、GitHub Actions の
-  # windows-latest / macos-latest を「実機相当の検証」として位置づける。
+  # Windows は開発ホスト（Linux）に実機が無いため、GitHub Actions の
+  # windows-latest を「実機相当の検証」として位置づける（macOS は ci-macos.yml へ分離）。
   # どちらも `cargo check --workspace` で app（GPUI）を含む全クレートを型検査し、
   # OS 固有の cfg 分岐が壊れていないことを確認する。
   native-windows:
@@ -143,20 +143,6 @@ jobs:
       - name: Check workspace
         run: cargo check --workspace
       # R1-V02: Windows 側でも tm-platform のテストを実行する（macOS と同対象）。
-      - name: Test portable and platform crates
-        run: cargo test -p tm-core -p tm-viewmodel -p tm-platform
-
-  native-macos:
-    name: native check (macos-latest)
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - name: Check workspace
-        run: cargo check --workspace
       - name: Test portable and platform crates
         run: cargo test -p tm-core -p tm-viewmodel -p tm-platform
 
