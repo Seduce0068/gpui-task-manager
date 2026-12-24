@@ -234,6 +234,38 @@ pub(super) struct SummaryCache {
 
 pub(super) use tm_viewmodel::ChartStyle;
 
+/// Canonical overview card kinds and display order shared by the GPUI renderer
+/// and semantic UI snapshots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OverviewCardKind {
+    Cpu,
+    Memory,
+    Gpu,
+    System,
+    Network,
+}
+
+impl OverviewCardKind {
+    pub(super) const ORDER: [Self; 5] = [
+        Self::Cpu,
+        Self::Memory,
+        Self::Gpu,
+        Self::System,
+        Self::Network,
+    ];
+
+    #[cfg(test)]
+    pub(super) const fn title(self) -> &'static str {
+        match self {
+            Self::Cpu => "CPU",
+            Self::Memory => "メモリ",
+            Self::Gpu => "GPU",
+            Self::System => "システム",
+            Self::Network => "ネットワーク",
+        }
+    }
+}
+
 /// Aggregated resource totals for a process group (Applications or Background).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct GroupTotals {

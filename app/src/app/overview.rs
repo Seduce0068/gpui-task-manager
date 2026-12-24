@@ -2,6 +2,55 @@
 
 use super::*;
 
+fn arrange_overview_cards(
+    layout: ResponsiveLayout,
+    cpu_card: Div,
+    memory_card: Div,
+    gpu_card: Div,
+    system_card: Div,
+    network_card: Div,
+) -> Div {
+    let mut slots = [
+        Some(cpu_card),
+        Some(memory_card),
+        Some(gpu_card),
+        Some(system_card),
+        Some(network_card),
+    ];
+    let mut ordered = Vec::with_capacity(OverviewCardKind::ORDER.len());
+    for kind in OverviewCardKind::ORDER {
+        let idx = match kind {
+            OverviewCardKind::Cpu => 0,
+            OverviewCardKind::Memory => 1,
+            OverviewCardKind::Gpu => 2,
+            OverviewCardKind::System => 3,
+            OverviewCardKind::Network => 4,
+        };
+        if let Some(card_div) = slots[idx].take() {
+            ordered.push(card_div);
+        }
+    }
+    if layout.overview_columns <= 2 {
+        let mut rows = v_flex().gap_3().px_4().py_3();
+        let mut iter = ordered.into_iter();
+        while let Some(first) = iter.next() {
+            let mut row = h_flex().gap_3().items_start().child(first);
+            if let Some(second) = iter.next() {
+                row = row.child(second);
+            }
+            rows = rows.child(row);
+        }
+        rows
+    } else {
+        h_flex()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .items_start()
+            .children(ordered)
+    }
+}
+
 impl TaskManagerApp {
     pub(super) fn compute_group_totals(&mut self) -> (GroupTotals, GroupTotals) {
         let Some(snap) = self.dashboard.snapshot() else {
@@ -411,35 +460,14 @@ impl TaskManagerApp {
             .flex_1()
             .min_w_0();
 
-        if layout.overview_columns <= 2 {
-            v_flex()
-                .gap_3()
-                .px_4()
-                .py_3()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_start()
-                        .child(cpu_card)
-                        .child(memory_card),
-                )
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_start()
-                        .child(gpu_card)
-                        .child(system_card),
-                )
-                .child(h_flex().gap_3().items_start().child(network_card))
-        } else {
-            h_flex().gap_3().px_4().py_3().items_start().children(vec![
-                cpu_card,
-                memory_card,
-                gpu_card,
-                system_card,
-                network_card,
-            ])
-        }
+        arrange_overview_cards(
+            layout,
+            cpu_card,
+            memory_card,
+            gpu_card,
+            system_card,
+            network_card,
+        )
     }
 
     pub(super) fn overview_pie(&mut self, summary: &Summary, layout: ResponsiveLayout) -> Div {
@@ -751,34 +779,13 @@ impl TaskManagerApp {
             .flex_1()
             .min_w_0();
 
-        if layout.overview_columns <= 2 {
-            v_flex()
-                .gap_3()
-                .px_4()
-                .py_3()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_start()
-                        .child(cpu_card)
-                        .child(memory_card),
-                )
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .items_start()
-                        .child(gpu_card)
-                        .child(system_card),
-                )
-                .child(h_flex().gap_3().items_start().child(network_card))
-        } else {
-            h_flex().gap_3().px_4().py_3().items_start().children(vec![
-                cpu_card,
-                memory_card,
-                gpu_card,
-                system_card,
-                network_card,
-            ])
-        }
+        arrange_overview_cards(
+            layout,
+            cpu_card,
+            memory_card,
+            gpu_card,
+            system_card,
+            network_card,
+        )
     }
 }

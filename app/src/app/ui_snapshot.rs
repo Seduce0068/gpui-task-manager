@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use tm_core::format;
 use tm_core::ProcessSnapshot;
 
-use super::model::{responsive_layout, ChartStyle, DisplayRow, NavSection, ProcessGroup, Summary};
+use super::model::{
+    responsive_layout, ChartStyle, DisplayRow, NavSection, OverviewCardKind, Summary,
+};
 use super::processes::{accumulate_group_totals, build_grouped_display_rows};
 use crate::app_icons::AppIconCache;
 
@@ -63,62 +65,79 @@ pub(super) fn render_semantic_snapshot(
     let _ = writeln!(out, "  filter_box_width: {:.0}", layout.filter_box_width);
     let _ = writeln!(out, "  details_width: {:.0}", layout.details_width);
 
-    // Overview cards in production display order: CPU -> Memory -> GPU -> System -> Network.
+    // Overview cards strictly follow the shared production `OverviewCardKind::ORDER`.
     let _ = writeln!(out, "overview_cards:");
-    let idle_cpu = (100.0 - summary.cpu_total).max(0.0);
-    let _ = writeln!(
-        out,
-        "  - title: CPU\n    usage: {}\n    cores: {}\n    app_cpu: {}\n    bg_cpu: {}\n    idle_cpu: {}",
-        format::format_percent(summary.cpu_total),
-        summary.cores.len(),
-        format::format_percent(app_totals.cpu_percent),
-        format::format_percent(bg_totals.cpu_percent),
-        format::format_percent(idle_cpu),
-    );
-    let _ = writeln!(
-        out,
-        "  - title: メモリ\n    usage: {}\n    used: {}\n    swap: {}",
-        format::format_percent(summary.mem_percent),
-        format::format_used_of_total(summary.mem_used, summary.mem_total),
-        format::format_used_of_total(summary.swap_used, summary.swap_total),
-    );
-    if let Some(gpu) = summary.gpus.first() {
-        let util = gpu
-            .utilization_percent
-            .map(format::format_percent)
-            .unwrap_or_else(|| "—".to_string());
-        let vram = match (gpu.memory_used_bytes, gpu.memory_total_bytes) {
-            (Some(used), Some(total)) if total > 0 => format::format_used_of_total(used, total),
-            _ => "—".to_string(),
-        };
-        let temp = gpu
-            .temperature_c
-            .map(|c| format!("{c:.0}C"))
-            .unwrap_or_else(|| "—".to_string());
-        let _ = writeln!(
-            out,
-            "  - title: GPU\n    name: {}\n    usage: {}\n    vram: {}\n    temp: {}",
-            gpu.name, util, vram, temp,
-        );
-    } else {
-        let _ = writeln!(out, "  - title: GPU\n    status: unavailable");
+    for kind in OverviewCardKind::ORDER {
+        let title = kind.title();
+        match kind {
+            OverviewCardKind::Cpu => {
+                let idle_cpu = (100.0 - summary.cpu_total).max(0.0);
+                let _ = writeln!(
+                    out,
+                    "  - title: {title}\n    usage: {}\n    cores: {}\n    app_cpu: {}\n    bg_cpu: {}\n    idle_cpu: {}",
+                    format::format_percent(summary.cpu_total),
+                    summary.cores.len(),
+                    format::format_percent(app_totals.cpu_percent),
+                    format::format_percent(bg_totals.cpu_percent),
+                    format::format_percent(idle_cpu),
+                );
+            }
+            OverviewCardKind::Memory => {
+                let _ = writeln!(
+                    out,
+                    "  - title: {title}\n    usage: {}\n    used: {}\n    swap: {}",
+                    format::format_percent(summary.mem_percent),
+                    format::format_used_of_total(summary.mem_used, summary.mem_total),
+                    format::format_used_of_total(summary.swap_used, summary.swap_total),
+                );
+            }
+            OverviewCardKind::Gpu => {
+                if let Some(gpu) = summary.gpus.first() {
+                    let util = gpu
+                        .utilization_percent
+                        .map(format::format_percent)
+                        .unwrap_or_else(|| "—".to_string());
+                    let vram = match (gpu.memory_used_bytes, gpu.memory_total_bytes) {
+                        (Some(used), Some(total)) if total > 0 => {
+                            format::format_used_of_total(used, total)
+                        }
+                        _ => "—".to_string(),
+                    };
+                    let temp = gpu
+                        .temperature_c
+                        .map(|c| format!("{c:.0}C"))
+                        .unwrap_or_else(|| "—".to_string());
+                    let _ = writeln!(
+                        out,
+                        "  - title: {title}\n    name: {}\n    usage: {}\n    vram: {}\n    temp: {}",
+                        gpu.name, util, vram, temp,
+                    );
+                } else {
+                    let _ = writeln!(out, "  - title: {title}\n    status: unavailable");
+                }
+            }
+            OverviewCardKind::System => {
+                let root_disk = summary
+                    .disks
+                    .first()
+                    .map(|d| format!("{} ({})", d.mount, format::format_percent(d.percent)))
+                    .unwrap_or_else(|| "—".to_string());
+                let _ = writeln!(
+                    out,
+                    "  - title: {title}\n    disk: {}\n    processes: {}",
+                    root_disk, summary.process_count,
+                );
+            }
+            OverviewCardKind::Network => {
+                let _ = writeln!(
+                    out,
+                    "  - title: {title}\n    rx: {}\n    tx: {}",
+                    format::format_rate(summary.rx_rate),
+                    format::format_rate(summary.tx_rate),
+                );
+            }
+        }
     }
-    let root_disk = summary
-        .disks
-        .first()
-        .map(|d| format!("{} ({})", d.mount, format::format_percent(d.percent)))
-        .unwrap_or_else(|| "—".to_string());
-    let _ = writeln!(
-        out,
-        "  - title: システム\n    disk: {}\n    processes: {}",
-        root_disk, summary.process_count,
-    );
-    let _ = writeln!(
-        out,
-        "  - title: ネットワーク\n    rx: {}\n    tx: {}",
-        format::format_rate(summary.rx_rate),
-        format::format_rate(summary.tx_rate),
-    );
 
     if state.group_by_type {
         let rows = build_grouped_display_rows(
@@ -271,12 +290,4 @@ fn format_line_diff(expected: &str, actual: &str) -> String {
         }
     }
     out
-}
-
-#[allow(dead_code)]
-fn _assert_group_variants_covered(group: ProcessGroup) -> &'static str {
-    match group {
-        ProcessGroup::Applications => group.id(),
-        ProcessGroup::Background => group.id(),
-    }
 }
