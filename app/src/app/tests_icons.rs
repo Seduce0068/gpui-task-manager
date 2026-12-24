@@ -255,3 +255,87 @@ fn app_identity_keeps_distinct_flatpak_and_wrapped_apps_separate() {
     );
     assert_eq!(app_identity("beta", "/usr/bin/env FOO=bar beta"), "beta");
 }
+
+#[test]
+fn browser_aliases_pwa_app_id_and_breeze_hicolor_sizes_resolve_icons() {
+    use crate::app_icons::DesktopIconIndex;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("tm-browser-icons-{unique}"));
+    let apps_dir = root.join("applications");
+    let icons_root = root.join("icons");
+    let edge_icon_dir = icons_root.join("hicolor/128x128/apps");
+    let pwa_icon_dir = icons_root.join("hicolor/48x48/apps");
+    let breeze_icon_dir = icons_root.join("breeze/apps/48");
+
+    fs::create_dir_all(&apps_dir).expect("create apps dir");
+    fs::create_dir_all(&edge_icon_dir).expect("create edge icon dir");
+    fs::create_dir_all(&pwa_icon_dir).expect("create pwa icon dir");
+    fs::create_dir_all(&breeze_icon_dir).expect("create breeze icon dir");
+
+    let edge_icon = edge_icon_dir.join("microsoft-edge.png");
+    let pwa_icon = pwa_icon_dir.join("msedge-mgogaopoheelhpieendjcacdcaghbbpn-Default.png");
+    let chromium_icon = breeze_icon_dir.join("chromium.svg");
+    fs::write(&edge_icon, b"png").expect("write edge icon");
+    fs::write(&pwa_icon, b"png").expect("write pwa icon");
+    fs::write(&chromium_icon, b"<svg/>").expect("write chromium icon");
+
+    fs::write(
+        apps_dir.join("microsoft-edge.desktop"),
+        "[Desktop Entry]\nName=Microsoft Edge\nExec=/usr/bin/microsoft-edge-stable %U\nIcon=microsoft-edge\nCategories=Network;WebBrowser;\n",
+    )
+    .expect("write edge desktop");
+    fs::write(
+        apps_dir.join("msedge-mgogaopoheelhpieendjcacdcaghbbpn-Default.desktop"),
+        "[Desktop Entry]\nName=Manga PWA\nExec=/opt/microsoft/msedge/msedge --app-id=mgogaopoheelhpieendjcacdcaghbbpn\nStartupWMClass=msedge-mgogaopoheelhpieendjcacdcaghbbpn-Default\nIcon=msedge-mgogaopoheelhpieendjcacdcaghbbpn-Default\n",
+    )
+    .expect("write pwa desktop");
+
+    let index = DesktopIconIndex::from_dirs(&[apps_dir], vec![icons_root]);
+
+    // 1. msedge resolves via microsoft-edge-stable alias + 128x128/apps
+    let edge = index.resolve("msedge", "/opt/microsoft/msedge/msedge");
+    assert_eq!(edge.icon_name.as_deref(), Some("microsoft-edge"));
+    assert_eq!(edge.icon_path.as_deref(), Some(edge_icon.as_path()));
+    assert!(edge.is_app);
+
+    // 2. Edge PWA with matching --app-id resolves its dedicated PWA icon first
+    let edge_pwa = index.resolve(
+        "msedge",
+        "/opt/microsoft/msedge/msedge --renderer-process-limit=10 --app-id=mgogaopoheelhpieendjcacdcaghbbpn --app-url=https://example.com",
+    );
+    assert_eq!(
+        edge_pwa.icon_name.as_deref(),
+        Some("msedge-mgogaopoheelhpieendjcacdcaghbbpn-Default")
+    );
+    assert_eq!(edge_pwa.icon_path.as_deref(), Some(pwa_icon.as_path()));
+    assert!(edge_pwa.is_app);
+
+    // 3. Edge PWA without a local .desktop falls back to the Edge browser icon
+    let unknown_pwa = index.resolve(
+        "msedge",
+        "/opt/microsoft/msedge/msedge --app-id=unknownpwaid12345 --app-url=https://example.org",
+    );
+    assert_eq!(unknown_pwa.icon_name.as_deref(), Some("microsoft-edge"));
+    assert_eq!(unknown_pwa.icon_path.as_deref(), Some(edge_icon.as_path()));
+    assert!(unknown_pwa.is_app);
+
+    // 4. Playwright chrome with no .desktop entry falls back to Breeze theme chromium.svg
+    let playwright_chrome = index.resolve(
+        "chrome",
+        "/home/koppe/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome --disable-field-trial-config",
+    );
+    assert_eq!(playwright_chrome.icon_name.as_deref(), Some("chromium"));
+    assert_eq!(
+        playwright_chrome.icon_path.as_deref(),
+        Some(chromium_icon.as_path())
+    );
+    assert!(playwright_chrome.is_app);
+
+    let _ = fs::remove_dir_all(&root);
+}
