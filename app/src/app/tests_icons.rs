@@ -339,3 +339,95 @@ fn browser_aliases_pwa_app_id_and_breeze_hicolor_sizes_resolve_icons() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn nodisplay_desktop_entry_never_shadows_visible_chrome_or_hides_alias() {
+    use crate::app_icons::DesktopIconIndex;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("tm-nodisplay-chrome-{unique}"));
+    let apps_both = root.join("apps_both");
+    let apps_hidden_only = root.join("apps_hidden_only");
+    let icons_root = root.join("icons");
+    let chrome_dir = icons_root.join("hicolor/48x48/apps");
+    let pwa_dir = icons_root.join("hicolor/48x48/apps");
+
+    fs::create_dir_all(&apps_both).expect("apps_both");
+    fs::create_dir_all(&apps_hidden_only).expect("apps_hidden_only");
+    fs::create_dir_all(&chrome_dir).expect("chrome_dir");
+
+    let chrome_icon = chrome_dir.join("google-chrome.png");
+    let pwa_icon = pwa_dir.join("msedge-_mgogaopoheelhpieendjcacdcaghbbpn-Default.png");
+    fs::write(&chrome_icon, b"png").expect("chrome icon");
+    fs::write(&pwa_icon, b"png").expect("pwa icon");
+
+    // com.google.Chrome.desktop sorts before google-chrome.desktop and sets NoDisplay=true.
+    let hidden_chrome = "[Desktop Entry]\nName=Google Chrome\nExec=/usr/bin/google-chrome-stable %U\nStartupWMClass=google-chrome\nIcon=google-chrome\nNoDisplay=true\nCategories=Network;WebBrowser;\n";
+    let visible_chrome = "[Desktop Entry]\nName=Google Chrome\nExec=/usr/bin/google-chrome-stable %U\nStartupWMClass=google-chrome\nIcon=google-chrome\nCategories=Network;WebBrowser;\n";
+    let edge_pwa_underscore = "[Desktop Entry]\nName=Edge PWA\nExec=/opt/microsoft/msedge/msedge --app-id=mgogaopoheelhpieendjcacdcaghbbpn\nStartupWMClass=msedge-_mgogaopoheelhpieendjcacdcaghbbpn-Default\nIcon=msedge-_mgogaopoheelhpieendjcacdcaghbbpn-Default\n";
+    let crx_double_underscore = "[Desktop Entry]\nName=CRX PWA\nExec=/opt/microsoft/msedge/msedge --app-id=abcdef123456\nStartupWMClass=crx__abcdef123456\nIcon=msedge-_mgogaopoheelhpieendjcacdcaghbbpn-Default\n";
+
+    fs::write(apps_both.join("com.google.Chrome.desktop"), hidden_chrome).expect("hidden");
+    fs::write(apps_both.join("google-chrome.desktop"), visible_chrome).expect("visible");
+    fs::write(
+        apps_both.join("msedge-pwa-underscore.desktop"),
+        edge_pwa_underscore,
+    )
+    .expect("pwa underscore");
+    fs::write(
+        apps_both.join("crx-double-underscore.desktop"),
+        crx_double_underscore,
+    )
+    .expect("crx double underscore");
+    fs::write(
+        apps_hidden_only.join("com.google.Chrome.desktop"),
+        hidden_chrome,
+    )
+    .expect("hidden only");
+
+    // 1. Visible google-chrome.desktop supersedes earlier NoDisplay=true com.google.Chrome.desktop.
+    let index_both = DesktopIconIndex::from_dirs(&[apps_both], vec![icons_root.clone()]);
+    let chrome = index_both.resolve(
+        "chrome",
+        "/home/koppe/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome",
+    );
+    assert!(chrome.is_app, "chrome must remain in Applications");
+    assert_eq!(chrome.icon_name.as_deref(), Some("google-chrome"));
+    assert_eq!(chrome.icon_path.as_deref(), Some(chrome_icon.as_path()));
+
+    // 2. Real-host PWA StartupWMClass variants (msedge-_<id>-Default and crx__<id>) resolve.
+    let pwa1 = index_both.resolve(
+        "msedge",
+        "/opt/microsoft/msedge/msedge --app-id=mgogaopoheelhpieendjcacdcaghbbpn",
+    );
+    assert!(pwa1.is_app);
+    assert_eq!(pwa1.icon_path.as_deref(), Some(pwa_icon.as_path()));
+    let pwa2 = index_both.resolve(
+        "msedge",
+        "/opt/microsoft/msedge/msedge --app-id=abcdef123456",
+    );
+    assert!(pwa2.is_app);
+    assert_eq!(pwa2.icon_path.as_deref(), Some(pwa_icon.as_path()));
+
+    // 3. Even if only NoDisplay=true exists, alias lookup skips it so chrome stays visible in Applications.
+    let index_hidden = DesktopIconIndex::from_dirs(&[apps_hidden_only], vec![icons_root]);
+    let chrome_hidden = index_hidden.resolve(
+        "chrome",
+        "/home/koppe/.cache/ms-playwright/chromium-1260/chrome-linux64/chrome",
+    );
+    assert!(
+        chrome_hidden.is_app,
+        "alias must never demote chrome to Background"
+    );
+    assert_eq!(
+        chrome_hidden.icon_path.as_deref(),
+        Some(chrome_icon.as_path())
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
