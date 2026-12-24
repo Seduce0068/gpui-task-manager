@@ -163,10 +163,10 @@ impl DesktopIconIndex {
                     continue;
                 };
                 if let Some(ref bin) = parsed.exec_bin {
-                    by_key.entry(bin.clone()).or_insert_with(|| parsed.clone());
+                    insert_desktop_entry(&mut by_key, bin.clone(), &parsed);
                 }
                 if let Some(ref wm) = parsed.wm_class {
-                    by_key.entry(wm.clone()).or_insert_with(|| parsed.clone());
+                    insert_desktop_entry(&mut by_key, wm.clone(), &parsed);
                 }
             }
         }
@@ -238,8 +238,11 @@ impl DesktopIconIndex {
         let primary_prefix = if is_edge { "msedge" } else { "chrome" };
         let secondary_prefix = if is_edge { "chrome" } else { "msedge" };
         for candidate in [
+            format!("{primary_prefix}-_{app_id}-default"),
             format!("{primary_prefix}-{app_id}-default"),
+            format!("crx__{app_id}"),
             format!("crx_{app_id}"),
+            format!("{secondary_prefix}-_{app_id}-default"),
             format!("{secondary_prefix}-{app_id}-default"),
         ] {
             if let Some(entry) = self.by_key.get(&candidate) {
@@ -257,7 +260,9 @@ impl DesktopIconIndex {
         for key in [name_key, cmd_key].into_iter().flatten() {
             for alias in browser_icon_aliases(key) {
                 if let Some(entry) = self.by_key.get(*alias) {
-                    return Some(entry);
+                    if !entry.no_display && !entry.terminal {
+                        return Some(entry);
+                    }
                 }
             }
         }
@@ -277,6 +282,23 @@ impl DesktopIconIndex {
             }
         }
         None
+    }
+}
+
+fn insert_desktop_entry(
+    by_key: &mut HashMap<String, DesktopEntry>,
+    key: String,
+    parsed: &DesktopEntry,
+) {
+    let parsed_visible = !parsed.no_display && !parsed.terminal;
+    match by_key.get_mut(&key) {
+        None => {
+            by_key.insert(key, parsed.clone());
+        }
+        Some(existing) if (existing.no_display || existing.terminal) && parsed_visible => {
+            *existing = parsed.clone();
+        }
+        Some(_) => {}
     }
 }
 
