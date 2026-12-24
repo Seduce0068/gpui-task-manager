@@ -199,35 +199,31 @@ fn grouped_display_rows_support_collapsing_applications_and_background_groups() 
 
 #[test]
 fn overview_renders_gpu_card_and_places_system_before_network() {
+    use super::model::OverviewCardKind;
+
     let overview = include_str!("overview.rs");
     assert!(
         overview.contains("card(\"GPU\""),
         "GPU card must be present"
     );
-    // In both bar and pie wide layouts, system_card precedes network_card.
-    let wide_blocks: Vec<&str> = overview
-        .split("children(vec![")
-        .skip(1)
-        .filter_map(|part| part.split("])").next())
-        .collect();
     assert_eq!(
-        wide_blocks.len(),
-        2,
-        "expected both bar and pie wide layouts"
+        overview.matches("arrange_overview_cards(").count(),
+        3,
+        "expected helper definition plus bar and pie layout calls"
     );
-    for block in wide_blocks {
-        let gpu_pos = block.find("gpu_card").expect("gpu_card in wide layout");
-        let sys_pos = block
-            .find("system_card")
-            .expect("system_card in wide layout");
-        let net_pos = block
-            .find("network_card")
-            .expect("network_card in wide layout");
-        assert!(
-            gpu_pos < sys_pos && sys_pos < net_pos,
-            "unexpected card order: {block}"
-        );
-    }
+    let gpu_pos = OverviewCardKind::ORDER
+        .iter()
+        .position(|&k| k == OverviewCardKind::Gpu)
+        .expect("GPU card in OverviewCardKind::ORDER");
+    let sys_pos = OverviewCardKind::ORDER
+        .iter()
+        .position(|&k| k == OverviewCardKind::System)
+        .expect("System card in OverviewCardKind::ORDER");
+    let net_pos = OverviewCardKind::ORDER
+        .iter()
+        .position(|&k| k == OverviewCardKind::Network)
+        .expect("Network card in OverviewCardKind::ORDER");
+    assert!(gpu_pos < sys_pos && sys_pos < net_pos);
 }
 
 #[test]
