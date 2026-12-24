@@ -10,9 +10,13 @@ use tm_core::model::GpuSnapshot;
 use tm_core::sanitize::{sanitize_display, MAX_NAME_CHARS};
 
 #[cfg(target_os = "linux")]
+use std::io::Read as _;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use std::process::Command;
+use std::process::{Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 use crate::sysfs::read_bounded_text;
@@ -21,6 +25,10 @@ use crate::sysfs::read_bounded_text;
 const MAX_GPU_SYSFS_BYTES: u64 = 4 * 1024;
 #[cfg(target_os = "linux")]
 const MAX_NVIDIA_SMI_OUTPUT_BYTES: usize = 64 * 1024;
+#[cfg(target_os = "linux")]
+const NVIDIA_SMI_TIMEOUT: Duration = Duration::from_millis(500);
+#[cfg(target_os = "linux")]
+const NVIDIA_SMI_POLL_INTERVAL: Duration = Duration::from_millis(10);
 #[cfg(any(target_os = "linux", test))]
 const BYTES_PER_MIB: u64 = 1_024 * 1_024;
 
@@ -76,22 +84,65 @@ pub(crate) fn platform_gpu_snapshots(
 
 #[cfg(target_os = "linux")]
 fn query_nvidia_smi(bin: &Path) -> Vec<GpuSnapshot> {
-    let Ok(output) = Command::new(bin)
-        .args([
+    let Some(text) = run_command_with_timeout(
+        bin,
+        &[
             "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
             "--format=csv,noheader,nounits",
-        ])
-        .output()
-    else {
+        ],
+        NVIDIA_SMI_TIMEOUT,
+        MAX_NVIDIA_SMI_OUTPUT_BYTES,
+    ) else {
         return Vec::new();
     };
-    if !output.status.success() || output.stdout.len() > MAX_NVIDIA_SMI_OUTPUT_BYTES {
-        return Vec::new();
+    parse_nvidia_smi_csv(&text)
+}
+
+/// Runs a subprocess with a wall-clock timeout and bounded stdout capture.
+///
+/// Stderr is sent to `/dev/null` so a verbose child can never block on a full
+/// stderr pipe while we poll for exit.
+#[cfg(target_os = "linux")]
+fn run_command_with_timeout(
+    bin: &Path,
+    args: &[&str],
+    timeout: Duration,
+    max_bytes: usize,
+) -> Option<String> {
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait().ok()? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(NVIDIA_SMI_POLL_INTERVAL),
+        }
+    };
+    if !status.success() {
+        return None;
     }
-    let Ok(text) = std::str::from_utf8(&output.stdout) else {
-        return Vec::new();
-    };
-    parse_nvidia_smi_csv(text)
+    let mut stdout = child.stdout.take()?;
+    let mut bytes = Vec::new();
+    stdout
+        .by_ref()
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > max_bytes {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Parses `nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits`.
@@ -303,5 +354,30 @@ NVIDIA Tesla, Inc. T4, [N/A], 512, 16384, [Not Supported]\n";
         assert!(!is_drm_card_dir("card0-DP-1"));
         assert!(!is_drm_card_dir("renderD128"));
         assert!(!is_drm_card_dir("card"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_command_with_timeout_returns_output_and_kills_slow_child() {
+        let ok = run_command_with_timeout(
+            Path::new("/bin/echo"),
+            &["gpu-ok"],
+            Duration::from_secs(2),
+            1024,
+        );
+        assert_eq!(ok.as_deref().map(str::trim), Some("gpu-ok"));
+
+        let start = Instant::now();
+        let timed_out = run_command_with_timeout(
+            Path::new("/bin/sleep"),
+            &["5"],
+            Duration::from_millis(80),
+            1024,
+        );
+        assert!(timed_out.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "timeout did not terminate slow child promptly"
+        );
     }
 }

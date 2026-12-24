@@ -229,3 +229,29 @@ fn overview_renders_gpu_card_and_places_system_before_network() {
         );
     }
 }
+
+#[test]
+fn app_identity_keeps_distinct_flatpak_and_wrapped_apps_separate() {
+    use crate::app_icons::app_identity;
+
+    assert_eq!(
+        app_identity("bitwarden", "flatpak run com.bitwarden.desktop"),
+        "flatpak:com.bitwarden.desktop"
+    );
+    assert_eq!(
+        app_identity(
+            "firefox",
+            "/usr/bin/flatpak run --branch=stable org.mozilla.firefox"
+        ),
+        "flatpak:org.mozilla.firefox"
+    );
+    assert_ne!(
+        app_identity("bitwarden", "flatpak run com.bitwarden.desktop"),
+        app_identity("firefox", "flatpak run org.mozilla.firefox")
+    );
+    assert_eq!(
+        app_identity("alpha", "/usr/bin/bwrap --unshare-all alpha"),
+        "alpha"
+    );
+    assert_eq!(app_identity("beta", "/usr/bin/env FOO=bar beta"), "beta");
+}

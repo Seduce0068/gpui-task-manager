@@ -589,13 +589,52 @@ pub fn classify_category(
 /// helper processes that belong to an already-listed foreground application.
 pub fn app_identity(name: &str, command: &str) -> String {
     if let Some(exec) = extract_exec_basename(command) {
-        if !exec.is_empty()
-            && !matches!(exec.as_str(), "python" | "python3" | "sh" | "bash" | "env")
-        {
+        if exec == "flatpak" {
+            if let Some(app_id) = extract_flatpak_app_id(command) {
+                return format!("flatpak:{app_id}");
+            }
+        } else if !exec.is_empty() && !is_wrapper_executable(&exec) {
             return exec;
         }
     }
     normalize_exec_basename(name).unwrap_or_else(|| name.trim().to_ascii_lowercase())
+}
+
+fn is_wrapper_executable(exec: &str) -> bool {
+    matches!(
+        exec,
+        "python"
+            | "python3"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "dash"
+            | "env"
+            | "flatpak"
+            | "flatpak-spawn"
+            | "bwrap"
+            | "node"
+            | "npx"
+            | "npm"
+            | "electron"
+            | "xdg-open"
+            | "setsid"
+            | "nohup"
+            | "nice"
+            | "ionice"
+            | "timeout"
+            | "stdbuf"
+    )
+}
+
+fn extract_flatpak_app_id(command: &str) -> Option<String> {
+    let mut iter = command.split_whitespace();
+    if !iter.any(|tok| tok == "run") {
+        return None;
+    }
+    let app_id = iter.find(|tok| !tok.starts_with('-'))?;
+    let clean = app_id.trim().to_ascii_lowercase();
+    (!clean.is_empty() && clean.contains('.')).then_some(clean)
 }
 
 /// Returns `true` when `(name, command)` identifies a browser/Electron child
