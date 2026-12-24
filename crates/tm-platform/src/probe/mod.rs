@@ -11,8 +11,8 @@ use sysinfo::{
     ProcessesToUpdate, RefreshKind, System, UpdateKind, Users,
 };
 use tm_core::model::{
-    group_by_cgroup, recommended_sampling_plan, CgroupGroup, PowerSnapshot, ProcessCgroup,
-    ProcessKey, SamplingPlan, SystemSnapshot, WindowVisibility,
+    group_by_cgroup, recommended_sampling_plan, CgroupGroup, GpuSnapshot, PowerSnapshot,
+    ProcessCgroup, ProcessKey, SamplingPlan, SystemSnapshot, WindowVisibility,
 };
 use tm_core::port::{ControlError, PlatformInfo, ProbeError, Signal, SystemProbe};
 use tm_core::sanitize::{sanitize_display, MAX_NAME_CHARS};
@@ -20,7 +20,7 @@ use tm_core::sanitize::{sanitize_display, MAX_NAME_CHARS};
 use crate::collector::{CollectorAvailability, RetryableCollector};
 use crate::control::{control_process, pid_is_protected};
 use crate::disk::DiskSectorMap;
-use crate::gpu::detect_nvidia_smi;
+use crate::gpu::{detect_nvidia_smi, platform_gpu_snapshots};
 use crate::sysfs::{platform_cgroup_memberships, platform_power_snapshot};
 use crate::visibility::{
     decode_window_visibility, encode_window_visibility, WindowVisibilityHandle,
@@ -84,6 +84,9 @@ pub struct NativeProbe {
     /// Resolved `nvidia-smi` executable path when present at startup, avoiding
     /// repeated PATH scans on systems without NVIDIA drivers.
     nvidia_smi_path: Option<PathBuf>,
+    /// Cached GPU readings refreshed on [`SLOW_REFRESH_INTERVAL`] so invoking
+    /// `nvidia-smi` never adds ~50ms overhead to every fast tick.
+    cached_gpus: Vec<GpuSnapshot>,
 }
 
 impl NativeProbe {
@@ -154,6 +157,7 @@ impl NativeProbe {
             cached_cgroups: None,
             cached_thread_counts: HashMap::new(),
             nvidia_smi_path: detect_nvidia_smi(),
+            cached_gpus: Vec::new(),
         })
     }
 
@@ -272,6 +276,7 @@ impl NativeProbe {
             // Membership collection only reads /proc: no sysinfo refresh, so
             // the one-row-per-process and threads contracts stay intact.
             self.cached_cgroups = Some(group_by_cgroup(&platform_cgroup_memberships(&self.system)));
+            self.cached_gpus = platform_gpu_snapshots(self.nvidia_smi_path.as_deref());
             self.last_slow_refresh_at = Some(now);
         }
     }
