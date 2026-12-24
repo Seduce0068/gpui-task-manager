@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -41,16 +43,29 @@ jobs:
           cp target/release/gpui-task-manager dist/gpui-task-manager-linux-x86_64
           (cd dist && sha256sum gpui-task-manager-linux-x86_64 > SHA256SUMS)
           ls -la dist && cat dist/SHA256SUMS
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/gpui-task-manager-linux-x86_64
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$TAG" --json isDraft --jq '.isDraft')"
+            if [ "$is_draft" != "true" ]; then
+              echo "Release $TAG is already published; create a new version tag instead of overwriting an immutable release." >&2
+              exit 1
+            fi
             gh release upload "$TAG" dist/gpui-task-manager-linux-x86_64 dist/SHA256SUMS --clobber
           else
-            gh release create "$TAG" dist/gpui-task-manager-linux-x86_64 dist/SHA256SUMS \
+            gh release create "$TAG" \
+              --draft \
               --target "$GITHUB_SHA" \
               --title "$TAG" \
               --generate-notes
+            gh release upload "$TAG" dist/gpui-task-manager-linux-x86_64 dist/SHA256SUMS
           fi
+          gh release edit "$TAG" --draft=false
