@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
 #[cfg(target_os = "linux")]
+use std::sync::mpsc;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -101,7 +103,10 @@ fn query_nvidia_smi(bin: &Path) -> Vec<GpuSnapshot> {
 /// Runs a subprocess with a wall-clock timeout and bounded stdout capture.
 ///
 /// Stderr is sent to `/dev/null` so a verbose child can never block on a full
-/// stderr pipe while we poll for exit.
+/// stderr pipe while we poll for exit. Stdout is drained concurrently on a
+/// helper thread and awaited against the same wall-clock deadline so neither a
+/// full stdout pipe nor a grandchild keeping stdout open can outlive
+/// `timeout`.
 #[cfg(target_os = "linux")]
 fn run_command_with_timeout(
     bin: &Path,
@@ -116,6 +121,20 @@ fn run_command_with_timeout(
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+
+    let stdout = child.stdout.take()?;
+    let read_limit = (max_bytes as u64).saturating_add(1);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdout = stdout;
+        let mut bytes = Vec::new();
+        let result = stdout
+            .by_ref()
+            .take(read_limit)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = tx.send(result);
+    });
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -132,13 +151,8 @@ fn run_command_with_timeout(
     if !status.success() {
         return None;
     }
-    let mut stdout = child.stdout.take()?;
-    let mut bytes = Vec::new();
-    stdout
-        .by_ref()
-        .take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bytes = rx.recv_timeout(remaining).ok()?.ok()?;
     if bytes.len() > max_bytes {
         return None;
     }
@@ -378,6 +392,23 @@ NVIDIA Tesla, Inc. T4, [N/A], 512, 16384, [Not Supported]\n";
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "timeout did not terminate slow child promptly"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_command_with_timeout_bounds_grandchild_holding_stdout_open() {
+        let start = Instant::now();
+        let timed_out = run_command_with_timeout(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5 & printf 'gpu-ok\\n'"],
+            Duration::from_millis(80),
+            1024,
+        );
+        assert!(timed_out.is_none());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "grandchild keeping stdout open must not bypass timeout"
         );
     }
 }
