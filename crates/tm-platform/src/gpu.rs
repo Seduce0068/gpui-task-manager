@@ -12,9 +12,15 @@ use tm_core::sanitize::{sanitize_display, MAX_NAME_CHARS};
 #[cfg(target_os = "linux")]
 use std::io::Read as _;
 #[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt as _;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::sync::mpsc;
+#[cfg(target_os = "linux")]
+use std::thread::JoinHandle;
 #[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
@@ -98,10 +104,59 @@ fn query_nvidia_smi(bin: &Path) -> Vec<GpuSnapshot> {
     parse_nvidia_smi_csv(&text)
 }
 
+/// RAII guard ensuring a spawned subprocess group is terminated, reaped, and
+/// its stdout reader thread is joined on every return path.
+#[cfg(target_os = "linux")]
+struct ProcessGroupGuard {
+    child: Child,
+    pgid: Option<rustix::process::Pid>,
+    reaped: bool,
+    stdout_eof: bool,
+    reader: Option<JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessGroupGuard {
+    fn new(child: Child) -> Self {
+        let pgid = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw);
+        Self {
+            child,
+            pgid,
+            reaped: false,
+            stdout_eof: false,
+            reader: None,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if !self.reaped || !self.stdout_eof {
+            if let Some(pgid) = self.pgid {
+                let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+            }
+            if !self.reaped {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                self.reaped = true;
+            }
+        }
+        if let Some(handle) = self.reader.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Runs a subprocess with a wall-clock timeout and bounded stdout capture.
 ///
 /// Stderr is sent to `/dev/null` so a verbose child can never block on a full
-/// stderr pipe while we poll for exit.
+/// stderr pipe while we poll for exit. Stdout is drained concurrently on a
+/// joinable helper thread and the child runs in its own process group so
+/// timeout or error paths kill the entire process group (including any
+/// grandchildren holding stdout open) and join the reader thread cleanly.
 #[cfg(target_os = "linux")]
 fn run_command_with_timeout(
     bin: &Path,
@@ -109,36 +164,51 @@ fn run_command_with_timeout(
     timeout: Duration,
     max_bytes: usize,
 ) -> Option<String> {
-    let mut child = Command::new(bin)
+    let child = Command::new(bin)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .ok()?;
+    let mut guard = ProcessGroupGuard::new(child);
+
+    let stdout = guard.child.stdout.take()?;
+    let read_limit = (max_bytes as u64).saturating_add(1);
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::Builder::new()
+        .name("gpu-probe-stdout".into())
+        .spawn(move || {
+            let mut stdout = stdout;
+            let mut bytes = Vec::new();
+            let result = stdout
+                .by_ref()
+                .take(read_limit)
+                .read_to_end(&mut bytes)
+                .map(|_| bytes);
+            let _ = tx.send(result);
+        })
+        .ok()?;
+    guard.reader = Some(handle);
 
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match child.try_wait().ok()? {
-            Some(status) => break status,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+        match guard.child.try_wait().ok()? {
+            Some(status) => {
+                guard.reaped = true;
+                break status;
             }
+            None if Instant::now() >= deadline => return None,
             None => std::thread::sleep(NVIDIA_SMI_POLL_INTERVAL),
         }
     };
     if !status.success() {
         return None;
     }
-    let mut stdout = child.stdout.take()?;
-    let mut bytes = Vec::new();
-    stdout
-        .by_ref()
-        .take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bytes = rx.recv_timeout(remaining).ok()?.ok()?;
+    guard.stdout_eof = true;
     if bytes.len() > max_bytes {
         return None;
     }
@@ -378,6 +448,72 @@ NVIDIA Tesla, Inc. T4, [N/A], 512, 16384, [Not Supported]\n";
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "timeout did not terminate slow child promptly"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn run_command_with_timeout_bounds_grandchild_holding_stdout_open() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let pid_file = std::env::temp_dir().join(format!(
+            "tm-gpu-grandchild-{}-{unique}.pid",
+            std::process::id()
+        ));
+        let script = format!(
+            "sleep 5 & echo $! > '{}' && printf 'gpu-ok\\n'",
+            pid_file.display()
+        );
+
+        let start = Instant::now();
+        let timed_out = run_command_with_timeout(
+            Path::new("/bin/sh"),
+            &["-c", &script],
+            Duration::from_millis(80),
+            1024,
+        );
+        let elapsed = start.elapsed();
+        assert!(timed_out.is_none());
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "grandchild keeping stdout open must not bypass timeout (elapsed={elapsed:?})"
+        );
+
+        // Non-vacuous proof: the shell actually spawned the grandchild and
+        // ProcessGroupGuard terminated it instead of leaving it alive.
+        let pid_text = std::fs::read_to_string(&pid_file)
+            .expect("shell must have written grandchild pid before exiting");
+        let _ = std::fs::remove_file(&pid_file);
+        let grandchild_pid: i32 = pid_text
+            .trim()
+            .parse()
+            .expect("grandchild pid must be a valid integer");
+        let gone_or_zombie = |pid: i32| {
+            let Some(pg_pid) = rustix::process::Pid::from_raw(pid) else {
+                return true;
+            };
+            if rustix::process::test_kill_process(pg_pid).is_err() {
+                return true;
+            }
+            std::fs::read_to_string(format!("/proc/{pid}/status"))
+                .map(|s| s.lines().any(|line| line.starts_with("State:\tZ")))
+                .unwrap_or(true)
+        };
+        let mut alive = true;
+        for _ in 0..20 {
+            if gone_or_zombie(grandchild_pid) {
+                alive = false;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !alive,
+            "grandchild process {grandchild_pid} must be terminated on timeout"
         );
     }
 }
