@@ -1,0 +1,50 @@
+view: processes
+chart_style: pie
+layout:
+  viewport_width: 1280
+  overview_columns: 4
+  filter_box_width: 300
+  details_width: 320
+overview_cards:
+  - title: CPU
+    usage: 42.5%
+    cores: 4
+    app_cpu: 12.2%
+    bg_cpu: 0.7%
+    idle_cpu: 57.5%
+  - title: メモリ
+    usage: 50.0%
+    used: 8.0 GiB / 16.0 GiB
+    swap: 1.0 GiB / 4.0 GiB
+  - title: GPU
+    name: NVIDIA GeForce GTX 1660 SUPER
+    usage: 18.0%
+    vram: 2.2 GiB / 6.0 GiB
+    temp: 44C
+  - title: システム
+    disk: / (78.0%)
+    processes: 6
+  - title: ネットワーク
+    rx: 36.8 KiB/s
+    tx: 4.0 KiB/s
+process_groups:
+  - group: アプリケーション
+    id: group-applications
+    count: 3
+    state: expanded
+    cpu: 12.2%
+    memory: 812.0 MiB
+    rows:
+      - [icon:chromium] chrome (pid=1001, cpu=3.5%, mem=180.0 MiB)
+      - [icon:microsoft-edge] msedge (pid=1002, cpu=1.2%, mem=120.0 MiB)
+      - [icon:firefox] firefox-bin (pid=1004, cpu=7.5%, mem=512.0 MiB)
+  - group: バックグラウンド プロセス
+    id: group-background
+    count: 3
+    state: expanded
+    cpu: 0.7%
+    memory: 48.0 MiB
+    rows:
+      - [icon:microsoft-edge] msedge (pid=1003, cpu=0.0%, mem=0 B)
+      - [glyph:•] kiri (pid=2001, cpu=0.2%, mem=16.0 MiB)
+      - [glyph:⚙] systemd-journal (pid=2002, cpu=0.5%, mem=32.0 MiB)
