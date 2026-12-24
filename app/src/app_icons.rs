@@ -585,6 +585,19 @@ pub fn classify_category(
     }
 }
 
+/// Returns a normalised application identity used to detect child or duplicate
+/// helper processes that belong to an already-listed foreground application.
+pub fn app_identity(name: &str, command: &str) -> String {
+    if let Some(exec) = extract_exec_basename(command) {
+        if !exec.is_empty()
+            && !matches!(exec.as_str(), "python" | "python3" | "sh" | "bash" | "env")
+        {
+            return exec;
+        }
+    }
+    normalize_exec_basename(name).unwrap_or_else(|| name.trim().to_ascii_lowercase())
+}
+
 /// Returns `true` when `(name, command)` identifies a browser/Electron child
 /// process, worker, helper, interactive shell, build tool, kernel thread, or
 /// system daemon that belongs under Background Processes rather than
@@ -599,7 +612,13 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
     let exec_l = extract_exec_basename(command).unwrap_or_default();
     let cmd_l = command.to_ascii_lowercase();
 
+    if cmd_l.contains("<defunct>") {
+        return true;
+    }
     if name_full.contains("crashpad") || exec_l.contains("crashpad") {
+        return true;
+    }
+    if exec_l.ends_with("-daemon") || name_l.ends_with("-daemon") {
         return true;
     }
     if name_full == "mainthread" && cmd_l.contains("/node/") {
@@ -624,6 +643,8 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
         "audioipc",
         "chrome_iothread",
         "chrome_crashpad",
+        "chrome-remote-d",
+        "kiri-daemon",
         "crashpad",
         "nacl_helper",
         "plugin-container",
@@ -677,6 +698,7 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
     const CHILD_CMD_FLAGS: &[&str] = &[
         "-contentproc",
         "-childid",
+        "--type=",
         "--type=renderer",
         "--type=gpu-process",
         "--type=utility",
@@ -690,6 +712,12 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
         "--daemon",
         "--gapplication-service",
         "--start-as-service",
+        "--node-ipc",
+        "--clientprocessid=",
+        "--ms-enable-electron-run-as-node",
+        "--child-process",
+        "--host-config=",
+        "--stdio",
     ];
     if CHILD_CMD_FLAGS.iter().any(|flag| {
         cmd_l.split_whitespace().any(|tok| {
@@ -835,6 +863,9 @@ pub fn is_background_child_or_daemon(name: &str, command: &str) -> bool {
         "modemmanager",
         "chronyd",
         "sddm",
+        "chrome-remote-desktop",
+        "chrome-remote-desktop-host",
+        "kiri-daemon",
     ];
     BACKGROUND_BINARIES
         .iter()

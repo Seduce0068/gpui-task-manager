@@ -39,7 +39,7 @@ pub mod sanitize;
 pub use metrics::{CpuCounters, MetricHistory, NetworkCounters, RingBuffer};
 pub use model::{
     cgroup_label, group_by_cgroup, recommended_sampling_plan, BatterySnapshot, BatteryState,
-    CgroupGroup, ComponentSnapshot, CpuSnapshot, DiskUsageSnapshot, MemorySnapshot,
+    CgroupGroup, ComponentSnapshot, CpuSnapshot, DiskUsageSnapshot, GpuSnapshot, MemorySnapshot,
     NetworkInterfaceSnapshot, NetworkSnapshot, PowerSnapshot, PowerSource, ProcessCgroup,
     ProcessKey, ProcessSnapshot, ProcessStatus, SamplingPlan, SamplingProfile, SystemSnapshot,
     Timestamp, WindowVisibility,

@@ -428,6 +428,15 @@ pub fn demo_snapshot(tick: u64) -> SystemSnapshot {
             critical_c: Some(85.0),
         },
     ];
+    let gpus = vec![crate::model::GpuSnapshot {
+        name: "Demo GPU RTX".to_string(),
+        utilization_percent: Some((22.0 + jitter(53) * 44.0).clamp(0.0, 100.0)),
+        memory_used_bytes: Some(
+            3_200 * 1_024 * 1_024 + ((jitter(59) * 512.0) as u64) * 1_024 * 1_024,
+        ),
+        memory_total_bytes: Some(12 * 1_024 * 1_024 * 1_024),
+        temperature_c: Some(52.0 + jitter(61) * 14.0),
+    }];
 
     // Deterministic demo power/cgroup data (R1-I10..I12). A full battery on AC
     // keeps the interactive 1 s cadence, so the demo tick and every CDP timing
@@ -507,6 +516,7 @@ pub fn demo_snapshot(tick: u64) -> SystemSnapshot {
             },
         ],
         components,
+        gpus,
         power,
         sampling: SamplingPlan {
             interval_ms: INTERACTIVE_INTERVAL_MS,

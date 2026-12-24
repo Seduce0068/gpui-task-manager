@@ -82,6 +82,7 @@
 mod collector;
 mod control;
 mod disk;
+mod gpu;
 mod probe;
 mod sysfs;
 mod visibility;

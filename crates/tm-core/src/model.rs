@@ -361,6 +361,35 @@ pub struct ComponentSnapshot {
     pub critical_c: Option<f32>,
 }
 
+/// Point-in-time metrics for one graphics adapter (GPU).
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct GpuSnapshot {
+    /// Human-readable adapter name, sanitised at the probe boundary.
+    pub name: String,
+    /// Core utilisation in percent (`0.0..=100.0`), when reported.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub utilization_percent: Option<f32>,
+    /// Used video memory (VRAM) in bytes, when reported.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub memory_used_bytes: Option<u64>,
+    /// Total video memory (VRAM) in bytes, when reported.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub memory_total_bytes: Option<u64>,
+    /// GPU temperature in degrees Celsius, when reported.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub temperature_c: Option<f32>,
+}
+
+impl GpuSnapshot {
+    /// Video memory (VRAM) utilisation in percent, when both used and total are known.
+    pub fn memory_used_percent(&self) -> Option<f32> {
+        let total = self.memory_total_bytes.filter(|&bytes| bytes > 0)?;
+        let used = self.memory_used_bytes?;
+        Some(percent_of(used, total))
+    }
+}
+
 /// A complete point-in-time view of the machine.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -390,6 +419,9 @@ pub struct SystemSnapshot {
     /// Hardware component temperatures, when the platform reports them.
     #[cfg_attr(feature = "serde", serde(default))]
     pub components: Vec<ComponentSnapshot>,
+    /// Graphics adapter (GPU) metrics, when the platform reports them.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub gpus: Vec<GpuSnapshot>,
     /// Aggregate power source and enumerated batteries (R1-I10).
     ///
     /// `serde(default)` keeps the wire compatible with agents that predate this

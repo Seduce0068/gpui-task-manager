@@ -336,6 +336,27 @@ pub fn snapshot_to_json(snapshot: &SystemSnapshot, ids: &RedactionIdentifiers<'_
     });
     out.push_str(",\n");
 
+    push_key(&mut out, 2, "gpus");
+    push_json_object_array(&mut out, 2, snap.gpus.len(), |out, index| {
+        let gpu = &snap.gpus[index];
+        push_key(out, 4, "name");
+        push_json_string(out, &gpu.name);
+        out.push_str(",\n");
+        push_key(out, 4, "utilization_percent");
+        push_optional(out, gpu.utilization_percent, push_f32);
+        out.push_str(",\n");
+        push_key(out, 4, "memory_used_bytes");
+        push_optional(out, gpu.memory_used_bytes, push_display);
+        out.push_str(",\n");
+        push_key(out, 4, "memory_total_bytes");
+        push_optional(out, gpu.memory_total_bytes, push_display);
+        out.push_str(",\n");
+        push_key(out, 4, "temperature_c");
+        push_optional(out, gpu.temperature_c, push_f32);
+        out.push('\n');
+    });
+    out.push_str(",\n");
+
     // Additive wire fields (R1-I10 / R1-I11 / R1-I12). The keys and enum
     // spellings mirror serde's representation of the model types, so a consumer
     // can parse both the live endpoint and an exported file with one struct.

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ use tm_core::sanitize::{sanitize_display, MAX_NAME_CHARS};
 use crate::collector::{CollectorAvailability, RetryableCollector};
 use crate::control::{control_process, pid_is_protected};
 use crate::disk::DiskSectorMap;
+use crate::gpu::detect_nvidia_smi;
 use crate::sysfs::{platform_cgroup_memberships, platform_power_snapshot};
 use crate::visibility::{
     decode_window_visibility, encode_window_visibility, WindowVisibilityHandle,
@@ -79,6 +81,9 @@ pub struct NativeProbe {
     /// Cached per-process thread counts populated during slow refreshes on
     /// Linux so `/proc/<pid>/task` is not re-scanned every second.
     cached_thread_counts: HashMap<ProcessKey, u32>,
+    /// Resolved `nvidia-smi` executable path when present at startup, avoiding
+    /// repeated PATH scans on systems without NVIDIA drivers.
+    nvidia_smi_path: Option<PathBuf>,
 }
 
 impl NativeProbe {
@@ -148,6 +153,7 @@ impl NativeProbe {
             cached_power: None,
             cached_cgroups: None,
             cached_thread_counts: HashMap::new(),
+            nvidia_smi_path: detect_nvidia_smi(),
         })
     }
 

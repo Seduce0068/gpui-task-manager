@@ -156,6 +156,7 @@ pub(super) struct Summary {
     pub(super) paused: bool,
     pub(super) interval_ms: u64,
     pub(super) disks: Vec<DiskRow>,
+    pub(super) gpus: Vec<tm_core::GpuSnapshot>,
     pub(super) cpu_history: Vec<f32>,
     pub(super) mem_history: Vec<f32>,
     pub(super) rx_history: Vec<f32>,
@@ -258,12 +259,36 @@ impl GroupTotals {
     }
 }
 
+/// Top-level process group rendered when grouping by type is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ProcessGroup {
+    Applications,
+    Background,
+}
+
+impl ProcessGroup {
+    pub(super) const fn id(self) -> &'static str {
+        match self {
+            Self::Applications => "group-applications",
+            Self::Background => "group-background",
+        }
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Applications => "アプリケーション",
+            Self::Background => "バックグラウンド プロセス",
+        }
+    }
+}
+
 /// Row rendered inside the virtualised process table.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum DisplayRow {
     GroupHeader {
-        label: &'static str,
+        group: ProcessGroup,
         totals: GroupTotals,
+        collapsed: bool,
     },
     Process {
         visible_index: usize,

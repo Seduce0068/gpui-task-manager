@@ -13,6 +13,7 @@ use crate::disk::{
     compute_disk_io_rates, disk_device_key, disk_usage_values, platform_disk_sectors,
     sort_disks_for_display, DiskSectorMap,
 };
+use crate::gpu::platform_gpu_snapshots;
 use crate::probe::{BuiltSnapshot, NativeProbe};
 
 impl NativeProbe {
@@ -44,6 +45,7 @@ impl NativeProbe {
             network: self.network_snapshot(),
             disks,
             components: self.component_snapshots(),
+            gpus: platform_gpu_snapshots(self.nvidia_smi_path.as_deref()),
             power,
             sampling,
             cgroups,
