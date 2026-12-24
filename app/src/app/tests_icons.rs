@@ -449,65 +449,106 @@ fn desktop_dir_precedence_terminal_and_pwa_visibility_guards_hold() {
     fs::create_dir_all(&icon_dir).expect("icon_dir");
 
     let edge_icon = icon_dir.join("microsoft-edge.png");
-    let tool_icon = icon_dir.join("mytool.png");
-    fs::write(&edge_icon, b"png").expect("edge icon");
-    fs::write(&tool_icon, b"png").expect("tool icon");
+    let user_tool_icon = icon_dir.join("mytool-user.png");
+    let sys_tool_icon = icon_dir.join("mytool-sys.png");
+    let demo_cli_icon = icon_dir.join("demo-cli.png");
+    let demo_gui_icon = icon_dir.join("demo-gui.png");
+    for path in [
+        &edge_icon,
+        &user_tool_icon,
+        &sys_tool_icon,
+        &demo_cli_icon,
+        &demo_gui_icon,
+    ] {
+        fs::write(path, b"png").expect("icon");
+    }
 
     // 1. User-local NoDisplay=true must NOT be overridden by a lower-priority system visible entry.
     fs::write(
         user_apps.join("mytool.desktop"),
-        "[Desktop Entry]\nName=MyTool\nExec=/usr/bin/mytool\nStartupWMClass=mytool\nIcon=mytool\nNoDisplay=true\n",
+        "[Desktop Entry]\nName=MyTool\nExec=/usr/bin/mytool\nStartupWMClass=mytool\nIcon=mytool-user\nNoDisplay=true\n",
     )
     .expect("user mytool");
     fs::write(
         sys_apps.join("mytool.desktop"),
-        "[Desktop Entry]\nName=MyTool\nExec=/usr/bin/mytool\nStartupWMClass=mytool\nIcon=mytool\n",
+        "[Desktop Entry]\nName=MyTool\nExec=/usr/bin/mytool\nStartupWMClass=mytool\nIcon=mytool-sys\n",
     )
     .expect("sys mytool");
 
-    // 2. Same-directory Terminal=true is superseded by a visible entry for the same key.
+    // 2. Same-directory Terminal=true is superseded by a visible entry for the same direct key (no alias fallback).
     fs::write(
-        sys_apps.join("a-term-edge.desktop"),
-        "[Desktop Entry]\nName=Edge CLI\nExec=/usr/bin/microsoft-edge-stable\nIcon=microsoft-edge\nTerminal=true\n",
+        sys_apps.join("a-term-demo.desktop"),
+        "[Desktop Entry]\nName=Demo CLI\nExec=/usr/bin/demo-app\nIcon=demo-cli\nTerminal=true\n",
     )
-    .expect("term edge");
+    .expect("term demo");
     fs::write(
-        sys_apps.join("z-gui-edge.desktop"),
+        sys_apps.join("z-gui-demo.desktop"),
+        "[Desktop Entry]\nName=Demo App\nExec=/usr/bin/demo-app %U\nIcon=demo-gui\nCategories=Utility;\n",
+    )
+    .expect("gui demo");
+
+    // Visible Edge entry for PWA fallback checks.
+    fs::write(
+        sys_apps.join("microsoft-edge.desktop"),
         "[Desktop Entry]\nName=Microsoft Edge\nExec=/usr/bin/microsoft-edge-stable %U\nIcon=microsoft-edge\nCategories=Network;WebBrowser;\n",
     )
     .expect("gui edge");
 
-    // 3. Hidden (NoDisplay=true) PWA entry must be skipped by lookup_pwa_entry so Edge falls back cleanly.
+    // 3. Hidden (NoDisplay=true / Terminal=true) PWA entries must be skipped by lookup_pwa_entry.
     fs::write(
         user_apps.join("hidden-pwa.desktop"),
-        "[Desktop Entry]\nName=Hidden PWA\nExec=/opt/microsoft/msedge/msedge --app-id=hiddenid999\nStartupWMClass=msedge-_hiddenid999-Default\nIcon=mytool\nNoDisplay=true\n",
+        "[Desktop Entry]\nName=Hidden PWA\nExec=/opt/microsoft/msedge/msedge --app-id=hiddenid999\nStartupWMClass=msedge-_hiddenid999-Default\nIcon=mytool-user\nNoDisplay=true\n",
     )
     .expect("hidden pwa");
+    fs::write(
+        user_apps.join("term-pwa.desktop"),
+        "[Desktop Entry]\nName=Terminal PWA\nExec=/opt/microsoft/msedge/msedge --app-id=termid888\nStartupWMClass=msedge-_termid888-Default\nIcon=mytool-user\nTerminal=true\n",
+    )
+    .expect("term pwa");
 
     let index = DesktopIconIndex::from_dirs(&[user_apps, sys_apps], vec![icons_root]);
 
-    // User-local NoDisplay=true wins over system visible entry.
+    // 1. User-local NoDisplay=true wins over system visible entry (both visibility and icon preserved).
     let hidden_tool = index.resolve("mytool", "/usr/bin/mytool");
     assert!(
         !hidden_tool.is_app,
         "higher-priority user NoDisplay=true must not be overridden by system dir"
     );
+    assert_eq!(
+        hidden_tool.icon_path.as_deref(),
+        Some(user_tool_icon.as_path()),
+        "user-local desktop entry must remain bound instead of system entry"
+    );
 
-    // Same-dir visible z-gui-edge.desktop supersedes earlier a-term-edge.desktop (Terminal=true).
-    let edge = index.resolve("msedge", "/opt/microsoft/msedge/msedge");
-    assert!(edge.is_app);
-    assert_eq!(edge.icon_path.as_deref(), Some(edge_icon.as_path()));
+    // 2. Same-dir visible z-gui-demo.desktop supersedes earlier a-term-demo.desktop (Terminal=true) directly.
+    let demo = index.resolve("demo-app", "/usr/bin/demo-app");
+    assert!(
+        demo.is_app,
+        "same-directory visible entry must supersede Terminal=true entry"
+    );
+    assert_eq!(
+        demo.icon_path.as_deref(),
+        Some(demo_gui_icon.as_path()),
+        "replacement branch must pick z-gui-demo.desktop icon"
+    );
 
-    // Hidden PWA entry is skipped, falling back to visible Microsoft Edge instead of hiding the window.
-    let pwa = index.resolve(
+    // 3. NoDisplay=true and Terminal=true PWA entries are both skipped, falling back to visible Edge.
+    let pwa_hidden = index.resolve(
         "msedge",
         "/opt/microsoft/msedge/msedge --app-id=hiddenid999",
     );
     assert!(
-        pwa.is_app,
+        pwa_hidden.is_app,
         "NoDisplay=true PWA stub must not demote active Edge PWA to Background"
     );
-    assert_eq!(pwa.icon_path.as_deref(), Some(edge_icon.as_path()));
+    assert_eq!(pwa_hidden.icon_path.as_deref(), Some(edge_icon.as_path()));
+
+    let pwa_term = index.resolve("msedge", "/opt/microsoft/msedge/msedge --app-id=termid888");
+    assert!(
+        pwa_term.is_app,
+        "Terminal=true PWA stub must not demote active Edge PWA to Background"
+    );
+    assert_eq!(pwa_term.icon_path.as_deref(), Some(edge_icon.as_path()));
 
     let _ = fs::remove_dir_all(&root);
 }
