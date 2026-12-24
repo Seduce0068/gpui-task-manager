@@ -122,11 +122,11 @@ impl DesktopIconIndex {
 
     /// Builds an index from explicit application and icon directories.
     pub fn from_dirs(app_dirs: &[PathBuf], icon_roots: Vec<PathBuf>) -> Self {
-        let mut by_key = HashMap::new();
+        let mut ranked: HashMap<String, (usize, DesktopEntry)> = HashMap::new();
         let mut scanned = 0usize;
         let mut visited = 0usize;
 
-        for dir in app_dirs {
+        for (dir_rank, dir) in app_dirs.iter().enumerate() {
             if scanned >= MAX_DESKTOP_FILES || visited >= MAX_DIR_ENTRIES {
                 break;
             }
@@ -163,14 +163,18 @@ impl DesktopIconIndex {
                     continue;
                 };
                 if let Some(ref bin) = parsed.exec_bin {
-                    insert_desktop_entry(&mut by_key, bin.clone(), &parsed);
+                    insert_desktop_entry(&mut ranked, dir_rank, bin.clone(), &parsed);
                 }
                 if let Some(ref wm) = parsed.wm_class {
-                    insert_desktop_entry(&mut by_key, wm.clone(), &parsed);
+                    insert_desktop_entry(&mut ranked, dir_rank, wm.clone(), &parsed);
                 }
             }
         }
 
+        let by_key = ranked
+            .into_iter()
+            .map(|(k, (_, entry))| (k, entry))
+            .collect();
         Self { by_key, icon_roots }
     }
 
@@ -246,7 +250,9 @@ impl DesktopIconIndex {
             format!("{secondary_prefix}-{app_id}-default"),
         ] {
             if let Some(entry) = self.by_key.get(&candidate) {
-                return Some(entry);
+                if !entry.no_display && !entry.terminal {
+                    return Some(entry);
+                }
             }
         }
         None
@@ -286,16 +292,21 @@ impl DesktopIconIndex {
 }
 
 fn insert_desktop_entry(
-    by_key: &mut HashMap<String, DesktopEntry>,
+    by_key: &mut HashMap<String, (usize, DesktopEntry)>,
+    dir_rank: usize,
     key: String,
     parsed: &DesktopEntry,
 ) {
     let parsed_visible = !parsed.no_display && !parsed.terminal;
     match by_key.get_mut(&key) {
         None => {
-            by_key.insert(key, parsed.clone());
+            by_key.insert(key, (dir_rank, parsed.clone()));
         }
-        Some(existing) if (existing.no_display || existing.terminal) && parsed_visible => {
+        Some((existing_rank, existing))
+            if *existing_rank == dir_rank
+                && (existing.no_display || existing.terminal)
+                && parsed_visible =>
+        {
             *existing = parsed.clone();
         }
         Some(_) => {}
