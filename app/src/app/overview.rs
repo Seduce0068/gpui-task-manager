@@ -171,6 +171,97 @@ impl TaskManagerApp {
         .flex_1()
         .min_w_0();
 
+        let gpu_history: Vec<f32> = self.gpu_history.iter().copied().collect();
+        let gpu_body = if let Some(gpu) = summary.gpus.first() {
+            let util_text = gpu
+                .utilization_percent
+                .map(format::format_percent)
+                .unwrap_or_else(|| "—".to_string());
+            let util_color = gpu
+                .utilization_percent
+                .map(usage_color)
+                .unwrap_or_else(|| palette().muted);
+            let vram_pct = gpu.memory_used_percent().unwrap_or(0.0);
+            let vram_text = match (gpu.memory_used_bytes, gpu.memory_total_bytes) {
+                (Some(used), Some(total)) if total > 0 => format::format_used_of_total(used, total),
+                _ => "—".to_string(),
+            };
+            let footer_text = match (gpu.temperature_c, summary.gpus.len()) {
+                (Some(t), count) if count > 1 => format!("温度 {t:.0}°C · GPU {count} 基"),
+                (Some(t), _) => format!("温度 {t:.0}°C"),
+                (None, count) if count > 1 => format!("温度 — · GPU {count} 基"),
+                (None, _) => "温度 —".to_string(),
+            };
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .items_end()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xl()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(on_fill_text_color(util_color, palette().mantle)))
+                                .child(util_text),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(rgb(on_fill_text_color(
+                                    palette().muted,
+                                    palette().mantle,
+                                )))
+                                .child(gpu.name.clone()),
+                        ),
+                )
+                .child(sparkline(&gpu_history, 100.0, palette().peach, 28.0))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(div().flex_shrink_0().child("VRAM"))
+                        .child(div().min_w_0().truncate().child(vram_text)),
+                )
+                .child(metric_bar(vram_pct, usage_color(vram_pct)))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(footer_text),
+                )
+        } else {
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child("GPU 検出なし"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(on_fill_text_color(palette().dim, palette().mantle)))
+                        .child("nvidia-smi / DRM sysfs から取得できません"),
+                )
+        };
+
+        let gpu_card = card("GPU", palette().peach, gpu_body)
+            .h(px(OVERVIEW_CARD_HEIGHT))
+            .flex_1()
+            .min_w_0();
+
         let network_card = card(
             "ネットワーク",
             palette().teal,
@@ -336,15 +427,17 @@ impl TaskManagerApp {
                     h_flex()
                         .gap_3()
                         .items_start()
-                        .child(network_card)
+                        .child(gpu_card)
                         .child(system_card),
                 )
+                .child(h_flex().gap_3().items_start().child(network_card))
         } else {
             h_flex().gap_3().px_4().py_3().items_start().children(vec![
                 cpu_card,
                 memory_card,
-                network_card,
+                gpu_card,
                 system_card,
+                network_card,
             ])
         }
     }
@@ -459,6 +552,112 @@ impl TaskManagerApp {
         .flex_1()
         .min_w_0();
 
+        let gpu_pie_body = if let Some(gpu) = summary.gpus.first() {
+            let (gpu_slices, center_text, center_color) =
+                if let Some(util) = gpu.utilization_percent {
+                    let idle = (100.0 - util).max(0.0);
+                    (
+                        vec![
+                            PieSlice {
+                                label: "使用".into(),
+                                value_text: format::format_percent(util).into(),
+                                value: util,
+                                color: usage_color(util),
+                            },
+                            PieSlice {
+                                label: "空き".into(),
+                                value_text: format::format_percent(idle).into(),
+                                value: idle,
+                                color: palette().surface_hi,
+                            },
+                        ],
+                        format::format_percent(util),
+                        usage_color(util),
+                    )
+                } else if let Some(vram_pct) = gpu.memory_used_percent() {
+                    let free_pct = (100.0 - vram_pct).max(0.0);
+                    (
+                        vec![
+                            PieSlice {
+                                label: "VRAM".into(),
+                                value_text: format!("{vram_pct:.0}%").into(),
+                                value: vram_pct,
+                                color: palette().peach,
+                            },
+                            PieSlice {
+                                label: "空き".into(),
+                                value_text: format!("{free_pct:.0}%").into(),
+                                value: free_pct,
+                                color: palette().surface_hi,
+                            },
+                        ],
+                        format!("{vram_pct:.0}%"),
+                        usage_color(vram_pct),
+                    )
+                } else {
+                    (
+                        vec![PieSlice {
+                            label: "不明".into(),
+                            value_text: "—".into(),
+                            value: 1.0,
+                            color: palette().surface_hi,
+                        }],
+                        "—".to_string(),
+                        palette().muted,
+                    )
+                };
+            let vram_line = match (
+                gpu.memory_used_bytes,
+                gpu.memory_total_bytes,
+                gpu.temperature_c,
+            ) {
+                (Some(used), Some(total), Some(t)) if total > 0 => {
+                    format!(
+                        "VRAM {} · {t:.0}°C",
+                        format::format_used_of_total(used, total)
+                    )
+                }
+                (Some(used), Some(total), None) if total > 0 => {
+                    format!("VRAM {}", format::format_used_of_total(used, total))
+                }
+                (_, _, Some(t)) => format!("温度 {t:.0}°C"),
+                _ => "VRAM —".to_string(),
+            };
+            v_flex()
+                .gap_2()
+                .child(pie_chart_with_legend(
+                    &gpu_slices,
+                    72.0,
+                    center_text,
+                    center_color,
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(vram_line),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                        .child(gpu.name.clone()),
+                )
+        } else {
+            v_flex().gap_2().child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(on_fill_text_color(palette().muted, palette().mantle)))
+                    .child("GPU 検出なし"),
+            )
+        };
+        let gpu_card = card("GPU", palette().peach, gpu_pie_body)
+            .h(px(OVERVIEW_CARD_HEIGHT))
+            .flex_1()
+            .min_w_0();
+
         let total_net = summary.rx_rate.saturating_add(summary.tx_rate);
         let net_slices = vec![
             PieSlice {
@@ -568,15 +767,17 @@ impl TaskManagerApp {
                     h_flex()
                         .gap_3()
                         .items_start()
-                        .child(network_card)
+                        .child(gpu_card)
                         .child(system_card),
                 )
+                .child(h_flex().gap_3().items_start().child(network_card))
         } else {
             h_flex().gap_3().px_4().py_3().items_start().children(vec![
                 cpu_card,
                 memory_card,
-                network_card,
+                gpu_card,
                 system_card,
+                network_card,
             ])
         }
     }

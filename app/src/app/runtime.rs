@@ -83,11 +83,14 @@ impl TaskManagerApp {
             app_icon_cache: AppIconCache::from_system_env(),
             show_app_icons: settings.show_app_icons,
             group_by_type: settings.group_by_type,
+            apps_group_collapsed: false,
+            bg_group_collapsed: false,
             chart_style: settings.chart_style,
             nav_section: NavSection::Processes,
             sidebar_collapsed: false,
             disk_read_history: VecDeque::with_capacity(DISK_IO_HISTORY_CAP),
             disk_write_history: VecDeque::with_capacity(DISK_IO_HISTORY_CAP),
+            gpu_history: VecDeque::with_capacity(DISK_IO_HISTORY_CAP),
             update_status: UpdateStatus::Idle,
             focus_region: FocusRegion::Table,
             scroll_handle: UniformListScrollHandle::new(),
@@ -223,6 +226,12 @@ impl TaskManagerApp {
                                     write_rate as f32,
                                     DISK_IO_HISTORY_CAP,
                                 );
+                                let gpu_util = snapshot
+                                    .gpus
+                                    .first()
+                                    .and_then(|gpu| gpu.utilization_percent)
+                                    .unwrap_or(0.0);
+                                push_bounded(&mut this.gpu_history, gpu_util, DISK_IO_HISTORY_CAP);
                             }
                             let before = this.dashboard.selected_key();
                             this.dashboard.ingest(snapshot);
@@ -409,6 +418,20 @@ pub(super) fn build_summary(dashboard: &Dashboard, redact: bool) -> Summary {
                         available_bytes: disk.available_bytes,
                         read_rate: disk.read_bytes_per_sec,
                         write_rate: disk.written_bytes_per_sec,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        gpus: snapshot
+            .map(|s| {
+                s.gpus
+                    .iter()
+                    .map(|gpu| tm_core::GpuSnapshot {
+                        name: display_for_dashboard(dashboard, redact, &gpu.name),
+                        utilization_percent: gpu.utilization_percent,
+                        memory_used_bytes: gpu.memory_used_bytes,
+                        memory_total_bytes: gpu.memory_total_bytes,
+                        temperature_c: gpu.temperature_c,
                     })
                     .collect()
             })

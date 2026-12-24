@@ -306,64 +306,17 @@ impl TaskManagerApp {
                 .map(|visible_index| DisplayRow::Process { visible_index })
                 .collect();
         }
-        let mut apps = Vec::new();
-        let mut background = Vec::new();
-        let mut app_totals = GroupTotals::default();
-        let mut bg_totals = GroupTotals::default();
-        for visible_index in 0..visible_count {
-            let proc_info = self.dashboard.snapshot().and_then(|snap| {
-                let row_index = *self.dashboard.visible_indices().get(visible_index)?;
-                let proc = snap.processes.get(row_index)?;
-                Some((
-                    proc.name.clone(),
-                    proc.command.clone(),
-                    proc.cpu_percent,
-                    proc.memory_bytes,
-                    proc.threads,
-                ))
-            });
-            let (is_app, cpu_percent, memory_bytes, threads) = match proc_info {
-                Some((name, command, cpu, mem, threads)) => (
-                    self.app_icon_cache
-                        .lookup(&name, &command)
-                        .is_foreground_app(),
-                    cpu,
-                    mem,
-                    threads,
-                ),
-                None => (false, 0.0, 0, None),
-            };
-            if is_app {
-                apps.push(visible_index);
-                app_totals.add_process(cpu_percent, memory_bytes, threads);
-            } else {
-                background.push(visible_index);
-                bg_totals.add_process(cpu_percent, memory_bytes, threads);
-            }
-        }
-        let mut rows = Vec::with_capacity(visible_count + 2);
-        if !apps.is_empty() {
-            rows.push(DisplayRow::GroupHeader {
-                label: "アプリケーション",
-                totals: app_totals,
-            });
-            rows.extend(
-                apps.into_iter()
-                    .map(|visible_index| DisplayRow::Process { visible_index }),
-            );
-        }
-        if !background.is_empty() {
-            rows.push(DisplayRow::GroupHeader {
-                label: "バックグラウンド プロセス",
-                totals: bg_totals,
-            });
-            rows.extend(
-                background
-                    .into_iter()
-                    .map(|visible_index| DisplayRow::Process { visible_index }),
-            );
-        }
-        rows
+        let Some(snap) = self.dashboard.snapshot() else {
+            return Vec::new();
+        };
+        let visible_indices = self.dashboard.visible_indices();
+        build_grouped_display_rows(
+            &snap.processes,
+            visible_indices,
+            &mut self.app_icon_cache,
+            self.apps_group_collapsed,
+            self.bg_group_collapsed,
+        )
     }
 
     pub(super) fn display_row_index_for_visible(&mut self, target_visible_index: usize) -> usize {
@@ -371,14 +324,16 @@ impl TaskManagerApp {
             return target_visible_index;
         }
         let rows = self.build_display_rows();
-        rows.iter()
-            .position(|row| {
-                matches!(
-                    row,
-                    DisplayRow::Process { visible_index } if *visible_index == target_visible_index
-                )
-            })
-            .unwrap_or(target_visible_index)
+        if let Some(pos) = rows.iter().position(|row| {
+            matches!(
+                row,
+                DisplayRow::Process { visible_index } if *visible_index == target_visible_index
+            )
+        }) {
+            return pos;
+        }
+        // Target process is inside a collapsed group: clamp to a valid display row.
+        rows.len().saturating_sub(1).min(target_visible_index)
     }
 
     pub(super) fn table_totals_bar(&mut self) -> Option<Stateful<Div>> {
@@ -481,23 +436,49 @@ impl TaskManagerApp {
 
     pub(super) fn process_group_header(
         &self,
-        label: &'static str,
+        group: ProcessGroup,
         totals: GroupTotals,
+        collapsed: bool,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let label = group.label();
+        let chevron = if collapsed { "▸" } else { "▾" };
         let header_bg = palette().mantle;
         let label_fg = on_fill_text_color(palette().blue, header_bg);
         let value_fg = on_fill_text_color(palette().text, header_bg);
         let muted_fg = on_fill_text_color(palette().muted, header_bg);
         div()
+            .id(group.id())
+            .role(Role::Button)
+            .aria_label(if collapsed {
+                format!("{label} を展開")
+            } else {
+                format!("{label} を折りたたむ")
+            })
+            .aria_expanded(!collapsed)
             .w_full()
             .h(px(ROW_HEIGHT))
             .px_3()
             .flex()
             .items_center()
             .gap_2()
+            .cursor_pointer()
             .bg(rgb(header_bg))
+            .hover(|style| style.bg(rgb(palette().surface)))
             .border_b_1()
             .border_color(rgb(palette().surface))
+            .on_click(cx.listener(move |this, _event, window, cx| {
+                this.focus_handle.focus(window, cx);
+                match group {
+                    ProcessGroup::Applications => {
+                        this.apps_group_collapsed = !this.apps_group_collapsed;
+                    }
+                    ProcessGroup::Background => {
+                        this.bg_group_collapsed = !this.bg_group_collapsed;
+                    }
+                }
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex_1()
@@ -506,7 +487,7 @@ impl TaskManagerApp {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(label_fg))
-                    .child(format!("{label} ({})", totals.count)),
+                    .child(format!("{chevron} {label} ({})", totals.count)),
             )
             .child(
                 div()
@@ -560,9 +541,11 @@ impl TaskManagerApp {
                 move |this: &mut Self, range: std::ops::Range<usize>, _window, cx| {
                     range
                         .filter_map(|index| match display_rows.get(index).copied()? {
-                            DisplayRow::GroupHeader { label, totals } => {
-                                Some(this.process_group_header(label, totals))
-                            }
+                            DisplayRow::GroupHeader {
+                                group,
+                                totals,
+                                collapsed,
+                            } => Some(this.process_group_header(group, totals, collapsed, cx)),
                             DisplayRow::Process { visible_index } => {
                                 this.process_row(visible_index, cx)
                             }
@@ -957,17 +940,140 @@ pub(super) fn format_table_totals_breakdown(app_cpu: f32, bg_cpu: f32) -> String
     )
 }
 
-pub(super) fn accumulate_group_totals<'a>(
-    processes: impl IntoIterator<Item = &'a tm_core::ProcessSnapshot>,
+/// Classifies each process in `processes` as foreground (`true`) or background
+/// (`false`), excluding zombies, helper/daemon processes, child processes of
+/// an already-foreground instance of the same application, and duplicate
+/// reparented helper instances sharing the same application identity.
+pub(super) fn classify_foreground_apps(
+    processes: &[tm_core::ProcessSnapshot],
     app_icon_cache: &mut crate::app_icons::AppIconCache,
-) -> (GroupTotals, GroupTotals) {
+) -> Vec<bool> {
+    let mut is_candidate = Vec::with_capacity(processes.len());
+    let mut identities = Vec::with_capacity(processes.len());
+    let mut by_pid: std::collections::HashMap<u32, (Option<u32>, usize)> =
+        std::collections::HashMap::with_capacity(processes.len());
+
+    for (idx, proc) in processes.iter().enumerate() {
+        let candidate = proc.status != tm_core::ProcessStatus::Zombie
+            && app_icon_cache
+                .lookup(&proc.name, &proc.command)
+                .is_foreground_app();
+        is_candidate.push(candidate);
+        identities.push(crate::app_icons::app_identity(&proc.name, &proc.command));
+        by_pid.insert(proc.key.pid, (proc.parent_pid, idx));
+    }
+
+    let mut result = is_candidate.clone();
+    for (idx, proc) in processes.iter().enumerate() {
+        if !is_candidate[idx] {
+            continue;
+        }
+        let my_id = &identities[idx];
+        let mut cursor = proc.parent_pid;
+        for _ in 0..16 {
+            let Some(parent_pid) = cursor else {
+                break;
+            };
+            if parent_pid == 0 || parent_pid == proc.key.pid {
+                break;
+            }
+            let Some(&(grandparent_pid, parent_idx)) = by_pid.get(&parent_pid) else {
+                break;
+            };
+            if is_candidate[parent_idx] && identities[parent_idx] == *my_id {
+                result[idx] = false;
+                break;
+            }
+            cursor = grandparent_pid;
+        }
+    }
+
+    let mut seen_primary: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for (idx, proc) in processes.iter().enumerate() {
+        if !result[idx] {
+            continue;
+        }
+        let id = &identities[idx];
+        if let Some(&prev_idx) = seen_primary.get(id) {
+            if proc.key.pid < processes[prev_idx].key.pid {
+                result[prev_idx] = false;
+                seen_primary.insert(id.clone(), idx);
+            } else {
+                result[idx] = false;
+            }
+        } else {
+            seen_primary.insert(id.clone(), idx);
+        }
+    }
+
+    result
+}
+
+pub(super) fn build_grouped_display_rows(
+    processes: &[tm_core::ProcessSnapshot],
+    visible_indices: &[usize],
+    app_icon_cache: &mut crate::app_icons::AppIconCache,
+    apps_collapsed: bool,
+    bg_collapsed: bool,
+) -> Vec<DisplayRow> {
+    let is_foreground = classify_foreground_apps(processes, app_icon_cache);
+    let mut apps = Vec::new();
+    let mut background = Vec::new();
     let mut app_totals = GroupTotals::default();
     let mut bg_totals = GroupTotals::default();
-    for proc in processes {
-        if app_icon_cache
-            .lookup(&proc.name, &proc.command)
-            .is_foreground_app()
-        {
+    for (visible_index, &row_index) in visible_indices.iter().enumerate() {
+        let Some(proc) = processes.get(row_index) else {
+            continue;
+        };
+        if is_foreground.get(row_index).copied().unwrap_or(false) {
+            apps.push(visible_index);
+            app_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+        } else {
+            background.push(visible_index);
+            bg_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+        }
+    }
+    let mut rows = Vec::with_capacity(visible_indices.len() + 2);
+    if !apps.is_empty() {
+        rows.push(DisplayRow::GroupHeader {
+            group: ProcessGroup::Applications,
+            totals: app_totals,
+            collapsed: apps_collapsed,
+        });
+        if !apps_collapsed {
+            rows.extend(
+                apps.into_iter()
+                    .map(|visible_index| DisplayRow::Process { visible_index }),
+            );
+        }
+    }
+    if !background.is_empty() {
+        rows.push(DisplayRow::GroupHeader {
+            group: ProcessGroup::Background,
+            totals: bg_totals,
+            collapsed: bg_collapsed,
+        });
+        if !bg_collapsed {
+            rows.extend(
+                background
+                    .into_iter()
+                    .map(|visible_index| DisplayRow::Process { visible_index }),
+            );
+        }
+    }
+    rows
+}
+
+pub(super) fn accumulate_group_totals(
+    processes: &[tm_core::ProcessSnapshot],
+    app_icon_cache: &mut crate::app_icons::AppIconCache,
+) -> (GroupTotals, GroupTotals) {
+    let is_foreground = classify_foreground_apps(processes, app_icon_cache);
+    let mut app_totals = GroupTotals::default();
+    let mut bg_totals = GroupTotals::default();
+    for (idx, proc) in processes.iter().enumerate() {
+        if is_foreground[idx] {
             app_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
         } else {
             bg_totals.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
@@ -987,12 +1093,20 @@ pub(super) fn collect_table_totals(
     let visible_count = visible_indices.len();
 
     let (app_totals, bg_totals) = if is_filtered {
-        accumulate_group_totals(
-            visible_indices
-                .iter()
-                .filter_map(|&row_index| snap.processes.get(row_index)),
-            app_icon_cache,
-        )
+        let is_foreground = classify_foreground_apps(&snap.processes, app_icon_cache);
+        let mut apps = GroupTotals::default();
+        let mut bg = GroupTotals::default();
+        for &row_index in visible_indices {
+            let Some(proc) = snap.processes.get(row_index) else {
+                continue;
+            };
+            if is_foreground.get(row_index).copied().unwrap_or(false) {
+                apps.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+            } else {
+                bg.add_process(proc.cpu_percent, proc.memory_bytes, proc.threads);
+            }
+        }
+        (apps, bg)
     } else {
         accumulate_group_totals(&snap.processes, app_icon_cache)
     };

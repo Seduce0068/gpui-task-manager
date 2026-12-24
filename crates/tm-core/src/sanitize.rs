@@ -42,6 +42,9 @@ pub fn sanitize_snapshot(snapshot: &mut SystemSnapshot) {
     for component in &mut snapshot.components {
         component.label = sanitize_display(&component.label, MAX_NAME_CHARS);
     }
+    for gpu in &mut snapshot.gpus {
+        gpu.name = sanitize_display(&gpu.name, MAX_NAME_CHARS);
+    }
     // Battery names and cgroup labels are OS/agent-provided text too. The probe
     // already sanitises them, but an agent wire payload is a separate trust
     // boundary: re-sanitise defensively here (R1-I10 / R1-I12).

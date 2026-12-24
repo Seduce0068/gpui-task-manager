@@ -169,6 +169,9 @@ pub fn redact_snapshot(snapshot: &mut SystemSnapshot, ids: &RedactionIdentifiers
     for component in &mut snapshot.components {
         component.label = redact_text(&component.label, ids);
     }
+    for gpu in &mut snapshot.gpus {
+        gpu.name = redact_text(&gpu.name, ids);
+    }
     // Battery names come from sysfs and cgroup labels are derived from /proc
     // paths; both can embed a user name or host-specific identifier. Neither is
     // used for classification, so they are redacted like any other display text
