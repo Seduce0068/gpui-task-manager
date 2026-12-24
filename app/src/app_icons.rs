@@ -180,15 +180,25 @@ impl DesktopIconIndex {
         let name_key = normalize_exec_basename(name);
         let cmd_key = extract_exec_basename(command);
 
-        let matched = name_key
-            .as_deref()
-            .and_then(|k| self.by_key.get(k))
-            .or_else(|| cmd_key.as_deref().and_then(|k| self.by_key.get(k)));
+        let matched = self
+            .lookup_pwa_entry(name_key.as_deref(), cmd_key.as_deref(), command)
+            .or_else(|| name_key.as_deref().and_then(|k| self.by_key.get(k)))
+            .or_else(|| cmd_key.as_deref().and_then(|k| self.by_key.get(k)))
+            .or_else(|| self.lookup_alias_entry(name_key.as_deref(), cmd_key.as_deref()));
 
-        let icon_name = matched.and_then(|entry| entry.icon.clone());
-        let icon_path = icon_name
+        let mut icon_name = matched.and_then(|entry| entry.icon.clone());
+        let mut icon_path = icon_name
             .as_deref()
             .and_then(|icon| resolve_icon_path(icon, &self.icon_roots));
+        if icon_path.is_none() {
+            if let Some((fallback_name, fallback_path)) =
+                self.resolve_alias_icon_path(name_key.as_deref(), cmd_key.as_deref())
+            {
+                icon_name = Some(fallback_name.to_string());
+                icon_path = Some(fallback_path);
+            }
+        }
+
         let desktop_cats = matched
             .map(|entry| entry.categories.as_slice())
             .unwrap_or(&[]);
@@ -214,6 +224,59 @@ impl DesktopIconIndex {
             icon_path,
             is_app,
         }
+    }
+
+    fn lookup_pwa_entry(
+        &self,
+        name_key: Option<&str>,
+        cmd_key: Option<&str>,
+        command: &str,
+    ) -> Option<&DesktopEntry> {
+        let app_id = extract_chromium_app_id(command)?;
+        let is_edge = matches!(name_key, Some("msedge" | "msedge-bin" | "microsoft-edge"))
+            || matches!(cmd_key, Some("msedge" | "msedge-bin" | "microsoft-edge"));
+        let primary_prefix = if is_edge { "msedge" } else { "chrome" };
+        let secondary_prefix = if is_edge { "chrome" } else { "msedge" };
+        for candidate in [
+            format!("{primary_prefix}-{app_id}-default"),
+            format!("crx_{app_id}"),
+            format!("{secondary_prefix}-{app_id}-default"),
+        ] {
+            if let Some(entry) = self.by_key.get(&candidate) {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    fn lookup_alias_entry(
+        &self,
+        name_key: Option<&str>,
+        cmd_key: Option<&str>,
+    ) -> Option<&DesktopEntry> {
+        for key in [name_key, cmd_key].into_iter().flatten() {
+            for alias in browser_icon_aliases(key) {
+                if let Some(entry) = self.by_key.get(*alias) {
+                    return Some(entry);
+                }
+            }
+        }
+        None
+    }
+
+    fn resolve_alias_icon_path(
+        &self,
+        name_key: Option<&str>,
+        cmd_key: Option<&str>,
+    ) -> Option<(&'static str, PathBuf)> {
+        for key in [name_key, cmd_key].into_iter().flatten() {
+            for alias in browser_icon_aliases(key) {
+                if let Some(path) = resolve_icon_path(alias, &self.icon_roots) {
+                    return Some((alias, path));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -304,7 +367,11 @@ fn parse_desktop_entry(content: &str) -> Option<DesktopEntry> {
         let key = key.trim();
         let value = value.trim();
         match key {
-            "Exec" => exec_bin = extract_exec_basename(value),
+            "Exec" => {
+                if extract_chromium_app_id(value).is_none() {
+                    exec_bin = extract_exec_basename(value);
+                }
+            }
             "StartupWMClass" => {
                 if !value.is_empty() {
                     wm_class = Some(value.to_ascii_lowercase());
@@ -421,6 +488,46 @@ fn normalize_exec_basename(token: &str) -> Option<String> {
     Some(base.to_ascii_lowercase())
 }
 
+fn extract_chromium_app_id(command: &str) -> Option<String> {
+    for token in command.split_whitespace() {
+        let trimmed = token.trim_matches(|c| c == '"' || c == '\'');
+        if let Some(raw_id) = trimmed.strip_prefix("--app-id=") {
+            let id = raw_id.trim_matches(|c| c == '"' || c == '\'');
+            if !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return Some(id.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+fn browser_icon_aliases(key: &str) -> &'static [&'static str] {
+    match key {
+        "msedge" | "msedge-bin" => &[
+            "microsoft-edge",
+            "microsoft-edge-stable",
+            "microsoft-edge-beta",
+            "microsoft-edge-dev",
+        ],
+        "chrome" | "chromium" => &[
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "google-chrome-beta",
+            "google-chrome-unstable",
+        ],
+        "brave" => &["brave-browser", "brave-browser-stable"],
+        "vivaldi" | "vivaldi-bin" => &["vivaldi-stable", "vivaldi"],
+        "firefox-bin" | "firefox-esr" => &["firefox", "firefox-esr"],
+        _ => &[],
+    }
+}
+
 fn is_safe_icon_name(value: &str) -> bool {
     if value.is_empty() || value.chars().any(char::is_control) {
         return false;
@@ -440,12 +547,18 @@ fn resolve_icon_path(icon: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     }
     const EXTENSIONS: [&str; 2] = ["svg", "png"];
     const THEMES: [&str; 4] = ["hicolor", "breeze", "Adwaita", "Papirus"];
-    const SIZES: [&str; 5] = [
+    const SIZES: [&str; 11] = [
         "scalable/apps",
         "48x48/apps",
         "32x32/apps",
         "24x24/apps",
         "64x64/apps",
+        "128x128/apps",
+        "256x256/apps",
+        "apps/scalable",
+        "apps/48",
+        "apps/32",
+        "apps/64",
     ];
 
     for root in roots {
