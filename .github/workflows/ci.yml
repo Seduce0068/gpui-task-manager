@@ -321,6 +321,6 @@ jobs:
 
   lint-gates:
     if: github.event_name == 'pull_request'
-    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@ebbd5615178288be31bd05eeee7e087804ca999e # v1
+    uses: Seduce0068/workflows/.github/workflows/lint-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # v1
     with:
       mode: diff
