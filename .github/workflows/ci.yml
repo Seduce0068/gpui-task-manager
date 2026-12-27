@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   gates:
-    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@ebbd5615178288be31bd05eeee7e087804ca999e # v1
+    uses: Seduce0068/workflows/.github/workflows/rust-gates.yml@1e0332949a80ae1e76070f306adddfb720ae158a # v1
     with:
       warn_rs_bytes: 45000
       max_rs_bytes: 49999
