@@ -2298,6 +2298,10 @@ criteria = "baseline-unreviewed"
 version = "6.8.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zbus]]
+version = "6.10.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zbus_macros]]
 version = "6.6.0"
 criteria = "baseline-unreviewed"
@@ -2310,8 +2314,16 @@ criteria = "baseline-unreviewed"
 version = "6.8.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zbus_macros]]
+version = "6.11.1"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zbus_utils]]
 version = "6.2.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zbus_utils]]
+version = "6.2.2"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zcheapstr]]
@@ -2386,12 +2398,20 @@ criteria = "baseline-unreviewed"
 version = "0.2.1"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zocket]]
+version = "0.3.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zoter]]
 version = "0.3.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zruntime]]
 version = "0.2.5"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zruntime]]
+version = "0.3.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zune-core]]
