@@ -1068,6 +1068,10 @@ criteria = "baseline-unreviewed"
 version = "0.9.3"
 criteria = "baseline-unreviewed"
 
+[[exemptions.heapless]]
+version = "0.9.4"
+criteria = "baseline-unreviewed"
+
 [[exemptions.heck]]
 version = "0.4.1"
 criteria = "baseline-unreviewed"
@@ -1866,6 +1870,10 @@ criteria = "baseline-unreviewed"
 
 [[exemptions.pin-project-lite]]
 version = "0.2.17"
+criteria = "baseline-unreviewed"
+
+[[exemptions.pin-project-lite]]
+version = "0.2.19"
 criteria = "baseline-unreviewed"
 
 [[exemptions.piper]]
@@ -3215,7 +3223,15 @@ version = "5.19.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zbus]]
+version = "5.19.2"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zbus]]
 version = "6.3.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zbus]]
+version = "6.10.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zbus-lockstep]]
@@ -3231,7 +3247,15 @@ version = "5.19.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zbus_macros]]
+version = "5.19.2"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zbus_macros]]
 version = "6.3.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zbus_macros]]
+version = "6.11.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zbus_names]]
@@ -3242,12 +3266,20 @@ criteria = "baseline-unreviewed"
 version = "6.1.0"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zbus_utils]]
+version = "6.2.2"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zbus_xml]]
 version = "5.2.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zcheapstr]]
 version = "1.2.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zcheapstr]]
+version = "1.4.0"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zed-font-kit]]
@@ -3310,8 +3342,20 @@ criteria = "baseline-unreviewed"
 version = "1.0.23"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zocket]]
+version = "0.2.3"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zocket]]
+version = "0.3.0"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zruntime]]
 version = "0.2.3"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zruntime]]
+version = "0.3.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zune-core]]
@@ -3330,10 +3374,18 @@ criteria = "baseline-unreviewed"
 version = "5.15.1"
 criteria = "baseline-unreviewed"
 
+[[exemptions.zvariant]]
+version = "5.15.2"
+criteria = "baseline-unreviewed"
+
 [[exemptions.zvariant_derive]]
 version = "5.15.1"
 criteria = "baseline-unreviewed"
 
 [[exemptions.zvariant_utils]]
 version = "4.2.0"
+criteria = "baseline-unreviewed"
+
+[[exemptions.zvariant_utils]]
+version = "4.2.1"
 criteria = "baseline-unreviewed"
