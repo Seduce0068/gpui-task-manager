@@ -1,0 +1,23 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>Seduce0068/workflows"],
+  "ignorePaths": [
+    "poc-wasm/**",
+    "poc-crates/**"
+  ],
+  "packageRules": [
+    {
+      "description": "ADR-001: GPUI crates are intentionally pinned and updated manually (migrated from dependabot.yml)",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": [
+        "gpui",
+        "/^gpui-pre/",
+        "gpui-kit",
+        "gpui-component",
+        "gpui-base",
+        "gpui-kit-assets"
+      ],
+      "enabled": false
+    }
+  ]
+}
