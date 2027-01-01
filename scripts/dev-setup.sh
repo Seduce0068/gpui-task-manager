@@ -58,8 +58,20 @@ if [ -z "${runtime_lib}" ]; then
 fi
 
 mkdir -p "${native_libs}"
-current_target="$(readlink -f "${shim}" 2>/dev/null || true)"
-wanted_target="$(readlink -f "${runtime_lib}")"
+realpath_portable() {
+  local path="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$path"
+    return
+  fi
+  if readlink -f "$path" >/dev/null 2>&1; then
+    readlink -f "$path"
+    return
+  fi
+  readlink "$path" 2>/dev/null || printf '%s\n' "$path"
+}
+current_target="$(realpath_portable "${shim}" 2>/dev/null || true)"
+wanted_target="$(realpath_portable "${runtime_lib}")"
 if [ ! -L "${shim}" ] || [ "${current_target}" != "${wanted_target}" ]; then
   ln -sfn "${runtime_lib}" "${shim}"
   echo "Created/refreshed ${shim} -> ${runtime_lib}"
